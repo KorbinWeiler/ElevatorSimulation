@@ -33,9 +33,10 @@ func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
 			return
 		}
 		if index == 0 {
-			e.Queue = append(instructions, e.Queue[:len(e.Queue)-1]...)
+			e.Queue = append(instructions, e.Queue[1:]...)
 		} else if index == len(e.Queue)-1 {
-			e.Queue = append(e.Queue[1:], instructions...)
+			e.Queue = append(e.Queue[:index], instructions...)
+		}
 		} else {
 			updated := append([]models.ElevatorInstruction{}, e.Queue[:index]...)
 			updated = append(updated, instructions...)
