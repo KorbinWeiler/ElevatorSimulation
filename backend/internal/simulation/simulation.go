@@ -30,16 +30,21 @@ func (s *Simulation) CallCar(newFloor int) {
 		return
 	}
 
-	bestCar := s.Cars[0]
-	bestWeight := bestCar.GetWeight(newFloor)
-	for _, car := range s.Cars[1:] {
+	var bestCar *elevator.Elevator
+	bestWeight := 0
+	for _, car := range s.Cars {
+		if car == nil {
+			continue
+		}
 		weight := car.GetWeight(newFloor)
-		if weight < bestWeight {
+		if bestCar == nil || weight < bestWeight {
 			bestCar = car
 			bestWeight = weight
 		}
 	}
-
+	if bestCar == nil {
+		return
+	}
 	// Add the instruction to the best car
 	bestCar.AddInstruction([]models.ElevatorInstruction{
 		{
