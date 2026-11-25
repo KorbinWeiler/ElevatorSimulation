@@ -115,5 +115,5 @@ func (e *Elevator) GetWeight(newFloor int) int {
 		}
 		lastFloor = instr.Floor
 	}
-	return weight + 1 // Add 1 to give idle elevators a slight preference
+	return weight + 1 // Slightly penalize busy elevators (idle elevators return earlier)
 }
