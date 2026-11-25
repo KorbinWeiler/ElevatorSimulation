@@ -153,3 +153,70 @@ func TestAddInstructionReplacesTailPositionWhenIndexIsLast(t *testing.T) {
 		t.Fatalf("queue[2] = %+v, want %+v", e.Queue[2], replacement)
 	}
 }
+
+func TestGetWeightStationary(t *testing.T) {
+	e := &elevator.Elevator{
+		CurFloor: 3,
+		State:    models.Idle,
+	}
+
+	if got := e.GetWeight(7); got != 4 {
+		t.Fatalf("GetWeight(7) = %d, want 4", got)
+	}
+}
+
+func TestGetWeightMovingInRequestDirection(t *testing.T) {
+	e := &elevator.Elevator{
+		CurFloor: 2,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 3, Duration: 2},
+			{NewState: models.MovingUp, Floor: 4, Duration: 2},
+			{NewState: models.DoorsOpening, Floor: 5, Duration: 2},
+			{NewState: models.DoorsClosing, Floor: 5, Duration: 2},
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+		},
+	}
+
+	if got := e.GetWeight(4); got != 3 {
+		t.Fatalf("GetWeight(4) = %d, want 3", got)
+	}
+}
+
+func TestGetWeightMovingOppositeDirection(t *testing.T) {
+	e := &elevator.Elevator{
+		CurFloor: 4,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+			{NewState: models.MovingUp, Floor: 6, Duration: 2},
+			{NewState: models.DoorsOpening, Floor: 6, Duration: 2},
+			{NewState: models.DoorsClosing, Floor: 6, Duration: 2},
+		},
+	}
+
+	if got := e.GetWeight(1); got != 5 {
+		t.Fatalf("GetWeight(1) = %d, want 5", got)
+	}
+}
+
+func TestGetWeightMovingWithStopBeforeRequestedFloor(t *testing.T) {
+	e := &elevator.Elevator{
+		CurFloor: 2,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 2, Duration: 2},
+			{NewState: models.MovingUp, Floor: 3, Duration: 2},
+			{NewState: models.DoorsOpening, Floor: 3, Duration: 2},
+			{NewState: models.DoorsClosing, Floor: 3, Duration: 2},
+			{NewState: models.MovingUp, Floor: 4, Duration: 2},
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+			{NewState: models.DoorsOpening, Floor: 5, Duration: 2},
+			{NewState: models.DoorsClosing, Floor: 5, Duration: 2},
+		},
+	}
+
+	if got := e.GetWeight(4); got != 4 {
+		t.Fatalf("GetWeight(4) = %d, want 4", got)
+	}
+}

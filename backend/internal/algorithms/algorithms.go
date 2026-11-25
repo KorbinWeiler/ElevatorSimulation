@@ -36,3 +36,11 @@ func BinarySearch(queue []models.ElevatorInstruction, newFloor int) int {
 	}
 	return -1
 }
+
+// Why is this not built in?
+func Abs(val int) int {
+	if val < 0 {
+		return -val
+	}
+	return val
+}

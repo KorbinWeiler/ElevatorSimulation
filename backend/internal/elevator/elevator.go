@@ -78,3 +78,42 @@ func (e *Elevator) UpdateElevator() {
 		e.Queue = e.Queue[1:]
 	}
 }
+
+func (e *Elevator) GetWeight(newFloor int) int {
+	if e == nil {
+		return 0
+	}
+
+	// Distance between the elevators current position and the new requested floor
+	weight := 0
+	weight += algorithms.Abs(e.CurFloor - newFloor)
+
+	// Checks if the elevator is stopped/stopping
+	if e.Queue == nil || len(e.Queue) == 0 {
+		return weight
+	}
+
+	// Check if the elevator is moving against the direction of the the new request
+	isAscending := e.CurFloor <= e.Queue[len(e.Queue)-1].Floor
+	if (isAscending && e.State == models.MovingDown) || (!isAscending && e.State == models.MovingUp) {
+		weight += algorithms.Abs(e.CurFloor - e.Queue[len(e.Queue)-1].Floor)
+		weight += algorithms.Abs(newFloor - e.Queue[len(e.Queue)-1].Floor)
+	}
+
+	lastFloor := 0
+	for i := 0; i < len(e.Queue); i++ {
+		instr := e.Queue[i]
+		if (instr.Floor == newFloor) {
+			break
+		}
+		if (instr.Floor == lastFloor) {
+			weight += 1
+			// Multiple instructions for a floor come in counts of 3
+			// Since we have a match this is instruction 2, so if we skip the next one we should
+			// Get a new floor
+			i += 1
+		}
+		lastFloor = instr.Floor
+	}
+	return weight + 1 // Add 1 to give idle elevators a slight preference
+}
