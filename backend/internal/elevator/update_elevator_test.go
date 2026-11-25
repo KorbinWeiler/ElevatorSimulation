@@ -15,7 +15,7 @@ func TestUpdateElevatorCounterRemainsAboveZero(t *testing.T) {
 		},
 	}
 
-	updateElevator(e)
+	e.UpdateElevator()
 
 	if e.Counter != 2 {
 		t.Fatalf("counter = %d, want 2", e.Counter)
@@ -35,7 +35,7 @@ func TestUpdateElevatorWhenQueueIsEmpty(t *testing.T) {
 		Queue:    []models.ElevatorInstruction{},
 	}
 
-	updateElevator(e)
+	e.UpdateElevator()
 
 	if e.Counter != 1 {
 		t.Fatalf("counter = %d, want 1", e.Counter)
@@ -57,7 +57,7 @@ func TestUpdateElevatorWhenQueueLengthIsOne(t *testing.T) {
 		},
 	}
 
-	updateElevator(e)
+	e.UpdateElevator()
 
 	if e.CurFloor != 3 {
 		t.Fatalf("curFloor = %d, want 3", e.CurFloor)
@@ -80,7 +80,7 @@ func TestUpdateElevatorWhenQueueLengthIsTwo(t *testing.T) {
 		},
 	}
 
-	updateElevator(e)
+	e.UpdateElevator()
 
 	if e.CurFloor != 3 {
 		t.Fatalf("curFloor = %d, want 3", e.CurFloor)

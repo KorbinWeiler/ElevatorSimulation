@@ -18,7 +18,7 @@ func instruction(floor int) models.ElevatorInstruction {
 func TestAddInstructionToEmptyQueue(t *testing.T) {
 	e := &elevator.Elevator{}
 
-	elevator.AddInstruction(e, []models.ElevatorInstruction{instruction(3)})
+	e.AddInstruction([]models.ElevatorInstruction{instruction(3)})
 
 	if len(e.Queue) != 1 {
 		t.Fatalf("queue length = %d, want 1", len(e.Queue))
@@ -39,7 +39,7 @@ func TestAddInstructionAppendsSameFloorStates(t *testing.T) {
 	open := models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: 5, Duration: 2}
 	close := models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: 5, Duration: 2}
 
-	elevator.AddInstruction(e, []models.ElevatorInstruction{open, close})
+	e.AddInstruction([]models.ElevatorInstruction{open, close})
 
 	if len(e.Queue) != 4 {
 		t.Fatalf("queue length = %d, want 4", len(e.Queue))
@@ -50,7 +50,8 @@ func TestAddInstructionAppendsSameFloorStates(t *testing.T) {
 }
 
 func TestAddInstructionToNilElevator(t *testing.T) {
-	elevator.AddInstruction(nil, []models.ElevatorInstruction{instruction(3)})
+	var e *elevator.Elevator
+	e.AddInstruction([]models.ElevatorInstruction{instruction(3)})
 }
 
 func TestAddInstructionAscendingAppendsIntermediateFloors(t *testing.T) {
@@ -61,7 +62,7 @@ func TestAddInstructionAscendingAppendsIntermediateFloors(t *testing.T) {
 		},
 	}
 
-	elevator.AddInstruction(e, []models.ElevatorInstruction{instruction(6)})
+	e.AddInstruction([]models.ElevatorInstruction{instruction(6)})
 
 	want := []int{1, 3, 4, 5, 6}
 	if len(e.Queue) != len(want) {
@@ -85,7 +86,7 @@ func TestAddInstructionDescendingAppendsIntermediateFloors(t *testing.T) {
 		},
 	}
 
-	elevator.AddInstruction(e, []models.ElevatorInstruction{{
+	e.AddInstruction([]models.ElevatorInstruction{{
 		NewState: models.MovingDown,
 		Floor:    2,
 		Duration: 2,
@@ -119,7 +120,7 @@ func TestAddInstructionReplacesHeadPositionWhenIndexIsZero(t *testing.T) {
 		Duration: 1,
 	}
 
-	elevator.AddInstruction(e, []models.ElevatorInstruction{replacement})
+	e.AddInstruction([]models.ElevatorInstruction{replacement})
 
 	if len(e.Queue) != 3 {
 		t.Fatalf("queue length = %d, want 3", len(e.Queue))
@@ -143,7 +144,7 @@ func TestAddInstructionReplacesTailPositionWhenIndexIsLast(t *testing.T) {
 		Duration: 1,
 	}
 
-	elevator.AddInstruction(e, []models.ElevatorInstruction{replacement})
+	e.AddInstruction([]models.ElevatorInstruction{replacement})
 
 	if len(e.Queue) != 3 {
 		t.Fatalf("queue length = %d, want 3", len(e.Queue))
