@@ -1,0 +1,200 @@
+package simulation
+
+import (
+	"testing"
+
+	"elevator-sim/internal/elevator"
+	"elevator-sim/internal/models"
+)
+
+func TestUpdateWhenCarsEmpty(t *testing.T) {
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{},
+		NumFloors: 10,
+		Tick:      0,
+	}
+
+	s.update()
+
+	if s.Tick != 1 {
+		t.Fatalf("tick = %d, want 1", s.Tick)
+	}
+	if len(s.Cars) != 0 {
+		t.Fatalf("cars length = %d, want 0", len(s.Cars))
+	}
+}
+
+func TestUpdateOneCarWithQueueItems(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 1,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 3, Duration: 4},
+		},
+	}
+	s := &Simulation{Cars: []*elevator.Elevator{car}}
+
+	s.update()
+
+	if s.Tick != 1 {
+		t.Fatalf("tick = %d, want 1", s.Tick)
+	}
+	if car.CurFloor != 3 {
+		t.Fatalf("car floor = %d, want 3", car.CurFloor)
+	}
+	if car.Counter != 4 {
+		t.Fatalf("car counter = %d, want 4", car.Counter)
+	}
+	if len(car.Queue) != 0 {
+		t.Fatalf("car queue length = %d, want 0", len(car.Queue))
+	}
+}
+
+func TestUpdateTwoCarsWithQueueItems(t *testing.T) {
+	carOne := &elevator.Elevator{
+		CurFloor: 1,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 2, Duration: 3},
+		},
+	}
+	carTwo := &elevator.Elevator{
+		CurFloor: 6,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingDown, Floor: 5, Duration: 2},
+		},
+	}
+	s := &Simulation{Cars: []*elevator.Elevator{carOne, carTwo}}
+
+	s.update()
+
+	if s.Tick != 1 {
+		t.Fatalf("tick = %d, want 1", s.Tick)
+	}
+	if carOne.CurFloor != 2 || carOne.Counter != 3 || len(carOne.Queue) != 0 {
+		t.Fatalf("carOne update mismatch: %+v", *carOne)
+	}
+	if carTwo.CurFloor != 5 || carTwo.Counter != 2 || len(carTwo.Queue) != 0 {
+		t.Fatalf("carTwo update mismatch: %+v", *carTwo)
+	}
+}
+
+func TestUpdateOneCarWithoutQueueItems(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 4,
+		Counter:  0,
+		Queue:    []models.ElevatorInstruction{},
+	}
+	s := &Simulation{Cars: []*elevator.Elevator{car}}
+
+	s.update()
+
+	if s.Tick != 1 {
+		t.Fatalf("tick = %d, want 1", s.Tick)
+	}
+	if car.CurFloor != 4 {
+		t.Fatalf("car floor = %d, want 4", car.CurFloor)
+	}
+	if car.Counter != 0 {
+		t.Fatalf("car counter = %d, want 0", car.Counter)
+	}
+	if len(car.Queue) != 0 {
+		t.Fatalf("car queue length = %d, want 0", len(car.Queue))
+	}
+}
+
+func TestUpdateTwoCarsWithoutQueueItems(t *testing.T) {
+	carOne := &elevator.Elevator{CurFloor: 2, Counter: 0, Queue: []models.ElevatorInstruction{}}
+	carTwo := &elevator.Elevator{CurFloor: 8, Counter: 0, Queue: []models.ElevatorInstruction{}}
+	s := &Simulation{Cars: []*elevator.Elevator{carOne, carTwo}}
+
+	s.update()
+
+	if s.Tick != 1 {
+		t.Fatalf("tick = %d, want 1", s.Tick)
+	}
+	if carOne.CurFloor != 2 || carOne.Counter != 0 || len(carOne.Queue) != 0 {
+		t.Fatalf("carOne update mismatch: %+v", *carOne)
+	}
+	if carTwo.CurFloor != 8 || carTwo.Counter != 0 || len(carTwo.Queue) != 0 {
+		t.Fatalf("carTwo update mismatch: %+v", *carTwo)
+	}
+}
+
+func TestUpdateTwoCarsMixedQueueItems(t *testing.T) {
+	carWithQueue := &elevator.Elevator{
+		CurFloor: 3,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 6, Duration: 2},
+		},
+	}
+	carWithoutQueue := &elevator.Elevator{
+		CurFloor: 9,
+		Counter:  0,
+		Queue:    []models.ElevatorInstruction{},
+	}
+	s := &Simulation{Cars: []*elevator.Elevator{carWithQueue, carWithoutQueue}}
+
+	s.update()
+
+	if s.Tick != 1 {
+		t.Fatalf("tick = %d, want 1", s.Tick)
+	}
+	if carWithQueue.CurFloor != 6 || carWithQueue.Counter != 2 || len(carWithQueue.Queue) != 0 {
+		t.Fatalf("carWithQueue update mismatch: %+v", *carWithQueue)
+	}
+	if carWithoutQueue.CurFloor != 9 || carWithoutQueue.Counter != 0 || len(carWithoutQueue.Queue) != 0 {
+		t.Fatalf("carWithoutQueue update mismatch: %+v", *carWithoutQueue)
+	}
+}
+
+func TestCallCarWithNoCars(t *testing.T) {
+	s := &Simulation{Cars: []*elevator.Elevator{}}
+
+	s.CallCar(5)
+
+	if len(s.Cars) != 0 {
+		t.Fatalf("cars length = %d, want 0", len(s.Cars))
+	}
+}
+
+func TestCallCarAddsDoorInstructionsToBestCar(t *testing.T) {
+	bestCar := &elevator.Elevator{CurFloor: 4, State: models.Idle}
+	otherCar := &elevator.Elevator{CurFloor: 9, State: models.Idle}
+	s := &Simulation{Cars: []*elevator.Elevator{bestCar, otherCar}}
+
+	s.CallCar(5)
+
+	if len(bestCar.Queue) != 3 {
+		t.Fatalf("bestCar queue length = %d, want 3", len(bestCar.Queue))
+	}
+	if bestCar.Queue[0].NewState != models.DoorsOpening || bestCar.Queue[0].Floor != 5 {
+		t.Fatalf("bestCar queue[0] = %+v, want DoorsOpening at floor 5", bestCar.Queue[0])
+	}
+	if bestCar.Queue[1].NewState != models.DoorsClosing || bestCar.Queue[1].Floor != 5 {
+		t.Fatalf("bestCar queue[1] = %+v, want DoorsClosing at floor 5", bestCar.Queue[1])
+	}
+	if bestCar.Queue[2].NewState != models.Idle || bestCar.Queue[2].Floor != 5 {
+		t.Fatalf("bestCar queue[2] = %+v, want Idle at floor 5", bestCar.Queue[2])
+	}
+	if len(otherCar.Queue) != 0 {
+		t.Fatalf("otherCar queue length = %d, want 0", len(otherCar.Queue))
+	}
+}
+
+func TestCallCarTieChoosesFirstCar(t *testing.T) {
+	firstCar := &elevator.Elevator{CurFloor: 2, State: models.Idle}
+	secondCar := &elevator.Elevator{CurFloor: 2, State: models.Idle}
+	s := &Simulation{Cars: []*elevator.Elevator{firstCar, secondCar}}
+
+	s.CallCar(6)
+
+	if len(firstCar.Queue) != 3 {
+		t.Fatalf("firstCar queue length = %d, want 3", len(firstCar.Queue))
+	}
+	if len(secondCar.Queue) != 0 {
+		t.Fatalf("secondCar queue length = %d, want 0", len(secondCar.Queue))
+	}
+}
