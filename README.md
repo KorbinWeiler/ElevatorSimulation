@@ -6,7 +6,12 @@ Run the backend from [backend/main.go](C:/Users/korbi/Desktop/Code/ElevatorSimul
 
 - `POST /api/config` updates simulation layout.
   - JSON body: `{ "numFloors": 8, "numCars": 3 }`
+- `POST /api/call` enqueues a floor call.
+  - JSON body: `{ "floor": 6 }`
 - `GET /ws` opens a WebSocket stream for live simulation events.
   - `snapshot`: full state when connecting
   - `tick`: emitted each simulation tick with car states
   - `car_arrived`: emitted when a car reaches a requested floor and opens doors
+
+The Vite frontend is configured to proxy `/api` to `http://localhost:8080` in dev mode.  
+For WebSocket in dev, the frontend connects directly to `ws://localhost:8080/ws`.

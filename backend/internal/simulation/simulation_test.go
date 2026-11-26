@@ -191,8 +191,20 @@ func TestCallCarTieChoosesFirstCar(t *testing.T) {
 
 	s.CallCar(6)
 
-	if len(firstCar.Queue) != 3 {
-		t.Fatalf("firstCar queue length = %d, want 3", len(firstCar.Queue))
+	if len(firstCar.Queue) != 6 {
+		t.Fatalf("firstCar queue length = %d, want 6", len(firstCar.Queue))
+	}
+	if firstCar.Queue[0].NewState != models.MovingUp || firstCar.Queue[0].Floor != 3 {
+		t.Fatalf("firstCar queue[0] = %+v, want MovingUp at floor 3", firstCar.Queue[0])
+	}
+	if firstCar.Queue[1].NewState != models.MovingUp || firstCar.Queue[1].Floor != 4 {
+		t.Fatalf("firstCar queue[1] = %+v, want MovingUp at floor 4", firstCar.Queue[1])
+	}
+	if firstCar.Queue[2].NewState != models.MovingUp || firstCar.Queue[2].Floor != 5 {
+		t.Fatalf("firstCar queue[2] = %+v, want MovingUp at floor 5", firstCar.Queue[2])
+	}
+	if firstCar.Queue[3].NewState != models.DoorsOpening || firstCar.Queue[3].Floor != 6 {
+		t.Fatalf("firstCar queue[3] = %+v, want DoorsOpening at floor 6", firstCar.Queue[3])
 	}
 	if len(secondCar.Queue) != 0 {
 		t.Fatalf("secondCar queue length = %d, want 0", len(secondCar.Queue))

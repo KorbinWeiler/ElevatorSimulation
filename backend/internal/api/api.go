@@ -26,6 +26,10 @@ type configRequest struct {
 	NumCars   int `json:"numCars"`
 }
 
+type callRequest struct {
+	Floor int `json:"floor"`
+}
+
 type eventEnvelope struct {
 	Type string      `json:"type"`
 	Data interface{} `json:"data"`
@@ -53,6 +57,7 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", server.handleUpdateConfig)
+	mux.HandleFunc("/api/call", server.handleCallElevator)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
 
@@ -115,6 +120,27 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	s.sendEvent(conn, "snapshot", s.sim.Snapshot())
 
 	go s.readPump(conn)
+}
+
+func (s *Server) handleCallElevator(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request callRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	if request.Floor < 1 {
+		http.Error(w, "floor must be >= 1", http.StatusBadRequest)
+		return
+	}
+
+	s.sim.CallCar(request.Floor)
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (s *Server) readPump(conn *websocket.Conn) {

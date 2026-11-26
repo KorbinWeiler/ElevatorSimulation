@@ -22,6 +22,16 @@ func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
 	}
 
 	if len(e.Queue) == 0 {
+		targetFloor := instructions[0].Floor
+		if targetFloor > e.CurFloor {
+			for floor := e.CurFloor + 1; floor < targetFloor; floor++ {
+				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingUp, Floor: floor, Duration: 2})
+			}
+		} else if targetFloor < e.CurFloor {
+			for floor := e.CurFloor - 1; floor > targetFloor; floor-- {
+				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingDown, Floor: floor, Duration: 2})
+			}
+		}
 		e.Queue = append(e.Queue, instructions...)
 		return
 	}
