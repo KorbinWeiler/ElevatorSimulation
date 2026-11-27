@@ -191,8 +191,10 @@ func (s *Server) broadcast(eventType string, data interface{}) {
 }
 
 func (s *Server) sendEvent(conn *websocket.Conn, eventType string, data interface{}) {
+	s.clientsMu.Lock()
 	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	err := conn.WriteJSON(eventEnvelope{Type: eventType, Data: data})
+	s.clientsMu.Unlock()
 	if err != nil {
 		s.removeClient(conn)
 	}
