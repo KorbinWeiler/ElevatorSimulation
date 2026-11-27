@@ -144,6 +144,11 @@ func (s *Server) handleCallElevator(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "floor must be >= 1", http.StatusBadRequest)
 		return
 	}
+	snapshot := s.sim.Snapshot()
+	if request.Floor > snapshot.NumFloors {
+		http.Error(w, "floor must be within configured numFloors", http.StatusBadRequest)
+		return
+	}
 
 	s.sim.CallCar(request.Floor)
 	w.WriteHeader(http.StatusAccepted)
