@@ -41,7 +41,13 @@ type tickEvent struct {
 }
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(_ *http.Request) bool { return true },
+	CheckOrigin: func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		return origin == "http://"+r.Host || origin == "https://"+r.Host
+	},
 }
 
 func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
