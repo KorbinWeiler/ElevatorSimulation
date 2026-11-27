@@ -2,7 +2,7 @@
 
 ## Backend API
 
-Run the backend from [backend/main.go](C:/Users/korbi/Desktop/Code/ElevatorSimulation/backend/main.go). It starts an HTTP server on `:8080`.
+Run the backend from [backend/main.go](backend/main.go). It starts an HTTP server on `:8080`.
 
 - `POST /api/config` updates simulation layout.
   - JSON body: `{ "numFloors": 8, "numCars": 3 }`
