@@ -1,96 +1,149 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
+const DEFAULT_FLOORS = 8
+const DEFAULT_CARS = 3
+
+const stateToDirection = (state) => {
+  if (state === 3) return 'up'
+  if (state === 4) return 'down'
+  return 'idle'
+}
+
+const mapCarStates = (carStates = []) =>
+  carStates.map((carState) => ({
+    id: carState.id,
+    floor: carState.floor,
+    doorTimer: carState.state === 1 || carState.state === 2 ? Math.max(carState.counter, 0) : 0,
+    direction: stateToDirection(carState.state),
+  }))
+
+const buildWsUrl = () => {
+  if (import.meta.env.DEV) {
+    return 'ws://localhost:8080/ws'
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${protocol}//${window.location.host}/ws`
+}
 
 function App() {
-  const [floors, setFloors] = useState(8)
-  const [carCount, setCarCount] = useState(3)
+  const [floors, setFloors] = useState(DEFAULT_FLOORS)
+  const [carCount, setCarCount] = useState(DEFAULT_CARS)
   const [pendingCalls, setPendingCalls] = useState([])
-  const [running, setRunning] = useState(true)
-  const [cars, setCars] = useState(() =>
-    Array.from({ length: 3 }, (_, index) => ({
-      id: index + 1,
-      floor: 1,
-      target: null,
-      doorTimer: 0,
-      direction: 'idle',
-    })),
-  )
+  const [running, setRunning] = useState(false)
+  const [cars, setCars] = useState([])
+  const [apiError, setApiError] = useState('')
+  const [shouldConnect, setShouldConnect] = useState(true)
+  const socketRef = useRef(null)
 
-  const applyConfiguration = (event) => {
+  const applyConfiguration = async (event) => {
     event.preventDefault()
-    const nextFloors = clamp(Number(event.currentTarget.elements.floors.value) || 8, 2, 20)
+    const nextFloors = clamp(Number(event.currentTarget.elements.floors.value) || DEFAULT_FLOORS, 2, 20)
     const nextCars = clamp(Number(event.currentTarget.elements.cars.value) || 3, 1, 8)
 
-    setFloors(nextFloors)
-    setCarCount(nextCars)
-    setPendingCalls([])
-    setCars(Array.from({ length: nextCars }, (_, index) => ({
-      id: index + 1,
-      floor: 1,
-      target: null,
-      doorTimer: 0,
-      direction: 'idle',
-    })))
+    try {
+      setApiError('')
+      const response = await fetch('/api/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ numFloors: nextFloors, numCars: nextCars }),
+      })
+
+      if (!response.ok) {
+        throw new Error(`Failed to update configuration (${response.status})`)
+      }
+
+      const snapshot = await response.json()
+      setFloors(snapshot.numFloors)
+      setCarCount(snapshot.cars.length)
+      setCars(mapCarStates(snapshot.cars))
+      setPendingCalls([])
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to update configuration')
+    }
   }
 
-  const callElevator = (floor) => {
-    setPendingCalls((calls) => calls.includes(floor) ? calls : [...calls, floor])
+  const callElevator = async (floor) => {
+    try {
+      setApiError('')
+      const response = await fetch('/api/call', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ floor }),
+      })
+
+      if (!response.ok) {
+        throw new Error(`Failed to call elevator (${response.status})`)
+      }
+
+      setPendingCalls((calls) => (calls.includes(floor) ? calls : [...calls, floor]))
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to call elevator')
+    }
   }
 
   useEffect(() => {
-    if (!running) return undefined
+    if (!shouldConnect) {
+      socketRef.current?.close()
+      return undefined
+    }
 
-    const timer = window.setInterval(() => {
-      setCars((previousCars) => {
-        let calls = pendingCalls
+    const socket = new WebSocket(buildWsUrl())
+    socketRef.current = socket
 
-        return previousCars.map((car) => {
-          if (car.doorTimer > 0) {
-            const doorTimer = car.doorTimer - 1
-            return doorTimer === 0
-              ? { ...car, doorTimer: 0, direction: 'idle', target: null }
-              : { ...car, doorTimer }
+    socket.onopen = () => {
+      setRunning(true)
+      setApiError('')
+    }
+
+    socket.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data)
+        const { type, data } = payload
+
+        if (type === 'snapshot' || type === 'config_updated') {
+          setFloors(data.numFloors)
+          setCarCount(data.cars.length)
+          setCars(mapCarStates(data.cars))
+          if (type === 'config_updated') {
+            setPendingCalls([])
           }
+          return
+        }
 
-          let target = car.target
-          if (target === null && calls.length > 0) {
-            target = calls.reduce((closest, call) =>
-              Math.abs(call - car.floor) < Math.abs(closest - car.floor) ? call : closest,
-            calls[0])
-          }
+        if (type === 'tick') {
+          setCars(mapCarStates(data.cars))
+          return
+        }
 
-          if (target !== null && target === car.floor) {
-            setPendingCalls((current) => current.filter((call) => call !== target))
-            return { ...car, target, doorTimer: 2, direction: 'idle' }
-          }
-
-          if (target !== null) {
-            const step = target > car.floor ? 1 : -1
-            return {
-              ...car,
-              floor: clamp(car.floor + step, 1, floors),
-              target,
-              direction: step > 0 ? 'up' : 'down',
-            }
-          }
-
-          return { ...car, direction: 'idle' }
-        })
-      })
-
-      // Occasionally create a passenger call while demo mode is active.
-      if (Math.random() < 0.15) {
-        setPendingCalls((calls) => {
-          const floor = 1 + Math.floor(Math.random() * floors)
-          return calls.includes(floor) ? calls : [...calls, floor]
-        })
+        if (type === 'car_arrived') {
+          setPendingCalls((calls) => calls.filter((floor) => floor !== data.floor))
+        }
+      } catch {
+        setApiError('Received invalid WebSocket data')
       }
-    }, 700)
+    }
 
-    return () => window.clearInterval(timer)
-  }, [running, pendingCalls, floors])
+    socket.onclose = () => {
+      setRunning(false)
+      socketRef.current = null
+    }
+
+    socket.onerror = () => {
+      setApiError('WebSocket connection error')
+    }
+
+    return () => {
+      socket.close()
+      setRunning(false)
+      socketRef.current = null
+    }
+  }, [shouldConnect])
 
   return (
     <main className="app-shell">
@@ -115,17 +168,18 @@ function App() {
         <div className="status-card">
           <div>
             <span className={`status-dot ${running ? 'active' : ''}`} />
-            <span>{running ? 'Simulation active' : 'Simulation paused'}</span>
+            <span>{running ? 'Backend connected' : 'Backend disconnected'}</span>
           </div>
           <strong>{pendingCalls.length} calls</strong>
+          {apiError && <small>{apiError}</small>}
         </div>
 
         <button
           className="run-button"
           type="button"
-          onClick={() => setRunning((value) => !value)}
+          onClick={() => setShouldConnect((value) => !value)}
         >
-          {running ? 'Pause simulation' : 'Resume simulation'}
+          {shouldConnect ? 'Disconnect' : 'Reconnect'}
         </button>
       </aside>
 

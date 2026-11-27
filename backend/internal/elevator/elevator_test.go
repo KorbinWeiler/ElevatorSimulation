@@ -20,11 +20,14 @@ func TestAddInstructionToEmptyQueue(t *testing.T) {
 
 	e.AddInstruction([]models.ElevatorInstruction{instruction(3)})
 
-	if len(e.Queue) != 1 {
-		t.Fatalf("queue length = %d, want 1", len(e.Queue))
+	if len(e.Queue) != 3 {
+		t.Fatalf("queue length = %d, want 3", len(e.Queue))
 	}
-	if e.Queue[0].Floor != 3 {
-		t.Fatalf("queue floor = %d, want 3", e.Queue[0].Floor)
+	if e.Queue[0].Floor != 1 || e.Queue[1].Floor != 2 || e.Queue[2].Floor != 3 {
+		t.Fatalf("queue floors = [%d, %d, %d], want [1, 2, 3]", e.Queue[0].Floor, e.Queue[1].Floor, e.Queue[2].Floor)
+	}
+	if e.Queue[0].NewState != models.MovingUp || e.Queue[1].NewState != models.MovingUp {
+		t.Fatalf("expected intermediate instructions to be MovingUp, got %+v", e.Queue)
 	}
 }
 

@@ -22,6 +22,16 @@ func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
 	}
 
 	if len(e.Queue) == 0 {
+		targetFloor := instructions[0].Floor
+		if targetFloor > e.CurFloor {
+			for floor := e.CurFloor + 1; floor < targetFloor; floor++ {
+				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingUp, Floor: floor, Duration: 2})
+			}
+		} else if targetFloor < e.CurFloor {
+			for floor := e.CurFloor - 1; floor > targetFloor; floor-- {
+				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingDown, Floor: floor, Duration: 2})
+			}
+		}
 		e.Queue = append(e.Queue, instructions...)
 		return
 	}
@@ -68,15 +78,23 @@ func (e *Elevator) UpdateElevator() {
 		return
 	}
 
-	if len(e.Queue) == 0 && e.Counter == 0 {
+	if len(e.Queue) == 0 {
+		if e.Counter > 0 {
+			e.Counter -= 1
+		}
 		return
 	}
+
 	e.Counter -= 1
-	if e.Counter == 0 {
-		e.CurFloor = e.Queue[0].Floor
-		e.Counter = e.Queue[0].Duration
-		e.Queue = e.Queue[1:]
+	if e.Counter > 0 {
+		return
 	}
+
+	next := e.Queue[0]
+	e.CurFloor = next.Floor
+	e.State = next.NewState
+	e.Counter = next.Duration
+	e.Queue = e.Queue[1:]
 }
 
 func (e *Elevator) GetWeight(newFloor int) int {
@@ -103,10 +121,10 @@ func (e *Elevator) GetWeight(newFloor int) int {
 	lastFloor := 0
 	for i := 0; i < len(e.Queue); i++ {
 		instr := e.Queue[i]
-		if (instr.Floor == newFloor) {
+		if instr.Floor == newFloor {
 			break
 		}
-		if (instr.Floor == lastFloor) {
+		if instr.Floor == lastFloor {
 			weight += 1
 			// Multiple instructions for a floor come in counts of 3
 			// Since we have a match this is instruction 2, so if we skip the next one we should
