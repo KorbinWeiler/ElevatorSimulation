@@ -325,12 +325,6 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 }
 
 func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
-	car.AddInstruction([]models.ElevatorInstruction{
-		{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2},
-		{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2},
-		{NewState: models.Idle, Floor: pickupFloor, Duration: 2},
-	})
-
 	if s.NumFloors < 2 {
 		return pickupFloor
 	}
@@ -340,44 +334,45 @@ func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
 		return pickupFloor
 	}
 
-	pickupIndex := -1
-	for index := len(car.Queue) - 1; index >= 0; index-- {
-		instruction := car.Queue[index]
-		if instruction.Floor == pickupFloor && instruction.NewState == models.Idle {
-			pickupIndex = index
-			break
+	startFloor := car.CurFloor
+	if len(car.Queue) > 0 {
+		startFloor = car.Queue[len(car.Queue)-1].Floor
+	}
+
+	appendFloorRoute := func(fromFloor int, toFloor int) {
+		if toFloor == fromFloor {
+			return
+		}
+		state := models.MovingUp
+		step := 1
+		if toFloor < fromFloor {
+			state = models.MovingDown
+			step = -1
+		}
+		for floor := fromFloor + step; ; floor += step {
+			car.Queue = append(car.Queue, models.ElevatorInstruction{
+				NewState: state,
+				Floor:    floor,
+				Duration: 2,
+			})
+			if floor == toFloor {
+				break
+			}
 		}
 	}
-	if pickupIndex == -1 {
-		return destination
-	}
 
-	travelState := models.MovingUp
-	step := 1
-	if destination < pickupFloor {
-		travelState = models.MovingDown
-		step = -1
-	}
-
-	journey := make([]models.ElevatorInstruction, 0)
-	for floor := pickupFloor + step; floor != destination; floor += step {
-		journey = append(journey, models.ElevatorInstruction{
-			NewState: travelState,
-			Floor:    floor,
-			Duration: 2,
-		})
-	}
-	journey = append(journey,
-		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 2},
+	appendFloorRoute(startFloor, pickupFloor)
+	car.Queue = append(car.Queue,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: pickupFloor, Duration: 2},
+	)
+	appendFloorRoute(pickupFloor, destination)
+	car.Queue = append(car.Queue,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 4},
 		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: destination, Duration: 2},
 		models.ElevatorInstruction{NewState: models.Idle, Floor: destination, Duration: 2},
 	)
-
-	updatedQueue := make([]models.ElevatorInstruction, 0, len(car.Queue)+len(journey))
-	updatedQueue = append(updatedQueue, car.Queue[:pickupIndex+1]...)
-	updatedQueue = append(updatedQueue, journey...)
-	updatedQueue = append(updatedQueue, car.Queue[pickupIndex+1:]...)
-	car.Queue = updatedQueue
 	return destination
 }
 

@@ -1,10 +1,11 @@
 * { box-sizing: border-box; }
 
 .app-shell {
-  width: 100vw;
+  flex: 1;
+  width: 100%;
   height: 100svh;
   display: grid;
-  grid-template-columns: clamp(198px, 18vw, 236px) minmax(0, 1fr);
+  grid-template-columns: clamp(260px, 22vw, 440px) minmax(0, 1fr);
   overflow: hidden;
   background: #f3f4ef;
   color: #171916;
@@ -14,10 +15,11 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 30px 24px 22px;
+  padding: clamp(24px, 2vw, 38px) clamp(24px, 2vw, 38px) 24px;
   border-right: 1px solid #d9ddd4;
   background: #fafbf7;
   overflow-y: auto;
+  font-size: clamp(13px, .82vw, 17px);
 }
 
 .eyebrow {
@@ -31,7 +33,7 @@
 .control-panel h1 {
   margin: 0;
   color: #171916;
-  font-size: clamp(32px, 3vw, 46px);
+  font-size: clamp(34px, 3vw, 62px);
   line-height: 0.92;
   letter-spacing: -0.055em;
 }
@@ -50,7 +52,7 @@
   align-items: center;
   gap: 8px;
   color: #62675d;
-  font-size: 12px;
+  font-size: clamp(13px, .9vw, 18px);
   font-weight: 700;
 }
 
@@ -75,7 +77,7 @@
   border: 1px solid #dde1d7;
   border-radius: 7px;
   background: white;
-  font-size: 10px;
+  font-size: clamp(11px, .7vw, 14px);
 }
 
 .building-config summary {
@@ -137,12 +139,12 @@
 .mode-toggle > span:first-child {
   display: grid;
   gap: 2px;
-  font-size: 12px;
+  font-size: clamp(13px, .9vw, 18px);
 }
 
 .mode-toggle small {
   color: #858a7e;
-  font-size: 9px;
+  font-size: clamp(11px, .72vw, 15px);
 }
 
 .mode-toggle input {
@@ -194,11 +196,11 @@
 
 .call-range label {
   display: grid;
-  grid-template-columns: 82px minmax(0, 1fr) 18px;
+  grid-template-columns: minmax(92px, auto) minmax(0, 1fr) 22px;
   align-items: center;
   gap: 6px;
   color: #62675d;
-  font-size: 9px;
+  font-size: clamp(11px, .72vw, 15px);
 }
 
 .call-range input {
@@ -211,7 +213,7 @@
   height: 42px;
   border: 0;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: clamp(13px, .85vw, 17px);
   font-weight: 800;
   cursor: pointer;
 }
@@ -228,7 +230,7 @@
   border: 1px solid #dde1d7;
   border-radius: 8px;
   background: white;
-  font-size: 11px;
+  font-size: clamp(12px, .8vw, 16px);
 }
 
 .status-card div { display: flex; align-items: center; gap: 7px; }
@@ -244,7 +246,14 @@
   min-height: 0;
   display: grid;
   grid-template-rows: 82px 1fr;
-  padding: 22px 28px 20px;
+  padding: 22px clamp(18px, 1.5vw, 32px) 20px;
+}
+
+.visual-header,
+.building {
+  width: 100%;
+  max-width: none;
+  margin-inline: auto;
 }
 
 .visual-header {
@@ -262,8 +271,9 @@
   position: relative;
   min-height: 0;
   display: grid;
-  grid-template-columns: 54px minmax(0, 1fr);
-  margin: 4px 0 18px;
+  grid-template-columns: clamp(58px, 4vw, 76px) minmax(0, 1fr);
+  margin-top: 4px;
+  margin-bottom: 18px;
   border: 1px solid #d9ddd4;
   border-radius: 9px;
   background:
@@ -334,7 +344,7 @@
 }
 
 .elevator {
-  --elevator-width: min(62%, 82px);
+  --elevator-width: clamp(72px, 58%, 360px);
   max-width: calc(100% - 8px);
   position: absolute;
   left: 50%;
@@ -347,7 +357,7 @@
   border-radius: 4px 4px 2px 2px;
   background: #bcc5b3;
   box-shadow: 0 5px 12px rgba(45,50,40,.12);
-  transition: top 650ms ease-in-out;
+  transition: top 460ms linear;
   overflow: hidden;
 }
 
@@ -378,7 +388,7 @@
   height: 100%;
   background: linear-gradient(90deg, #dde1d7, #cbd2c3);
   border: 1px solid #abb2a2;
-  transition: transform 260ms ease;
+  transition: transform 220ms ease 420ms;
 }
 .left-door { left: 0; border-left: 0; }
 .right-door { right: 0; border-right: 0; }
@@ -407,8 +417,18 @@
   .visualization { grid-template-rows: 64px 1fr; padding-top: 15px; }
 }
 
+@media (min-width: 1600px) {
+  .control-panel h1 { font-size: 54px; }
+  .building-config,
+  .status-card,
+  .run-button,
+  .apply-button { font-size: 14px; }
+  .mode-controls { padding: 16px; }
+  .config-form { gap: 14px; }
+}
+
 @media (max-width: 760px) {
-  .app-shell { grid-template-columns: 180px 1fr; }
+  .app-shell { grid-template-columns: minmax(220px, 34vw) 1fr; }
   .control-panel { padding-inline: 16px; }
   .visualization { padding-inline: 14px; }
   .building { grid-template-columns: 44px minmax(0,1fr); }

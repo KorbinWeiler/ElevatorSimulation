@@ -17,7 +17,7 @@ const mapCarStates = (carStates = []) =>
   carStates.map((carState) => ({
     id: carState.id,
     floor: carState.floor,
-    doorTimer: carState.state === 1 || carState.state === 2 ? Math.max(carState.counter, 0) : 0,
+    doorTimer: carState.state === 1 ? Math.max(carState.counter, 0) : 0,
     direction: stateToDirection(carState.state),
   }))
 
