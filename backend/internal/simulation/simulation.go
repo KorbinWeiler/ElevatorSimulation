@@ -1,9 +1,11 @@
 package simulation
 
 import (
+	"math/rand"
 	"sync"
 
 	"elevator-sim/internal/elevator"
+	"elevator-sim/internal/logger"
 	"elevator-sim/internal/models"
 )
 
@@ -16,9 +18,12 @@ type CarState struct {
 }
 
 type Snapshot struct {
-	Tick      int        `json:"tick"`
-	NumFloors int        `json:"numFloors"`
-	Cars      []CarState `json:"cars"`
+	Tick         int        `json:"tick"`
+	NumFloors    int        `json:"numFloors"`
+	Cars         []CarState `json:"cars"`
+	AutoMode     bool       `json:"autoMode"`
+	MinAutoCalls int        `json:"minAutoCalls"`
+	MaxAutoCalls int        `json:"maxAutoCalls"`
 }
 
 type ArrivalEvent struct {
@@ -28,10 +33,14 @@ type ArrivalEvent struct {
 }
 
 type Simulation struct {
-	mu        sync.RWMutex
-	Cars      []*elevator.Elevator
-	NumFloors int
-	Tick      int
+	mu           sync.RWMutex
+	Cars         []*elevator.Elevator
+	NumFloors    int
+	Tick         int
+	Logger       *logger.Logger
+	AutoMode     bool
+	MinAutoCalls int
+	MaxAutoCalls int
 }
 
 func TicksToSeconds(curTicks int) int {
@@ -39,7 +48,16 @@ func TicksToSeconds(curTicks int) int {
 }
 
 func NewSim(floors int, cars int) *Simulation {
-	s := &Simulation{}
+	eventLogger, err := logger.New("elevator-events.jsonl")
+	if err != nil {
+		eventLogger = &logger.Logger{}
+	}
+	s := &Simulation{
+		Logger:       eventLogger,
+		AutoMode:     true,
+		MinAutoCalls: 1,
+		MaxAutoCalls: 3,
+	}
 	s.Configure(floors, cars)
 	return s
 }
@@ -70,6 +88,10 @@ func (s *Simulation) Configure(floors int, cars int) {
 	s.NumFloors = floors
 	s.Tick = 0
 	s.Cars = s.makeCars(cars)
+	s.Logger.Record(s.Tick, "configuration_changed", map[string]interface{}{
+		"numFloors": floors,
+		"numCars":   cars,
+	})
 }
 
 func (s *Simulation) AdvanceTick() []ArrivalEvent {
@@ -86,12 +108,24 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 		prevState := car.State
 		prevCounter := car.Counter
 		car.UpdateElevator()
+		if prevFloor != car.CurFloor || prevState != car.State {
+			s.Logger.Record(s.Tick+1, "car_state_changed", map[string]interface{}{
+				"carId":       carID(s.Cars, car),
+				"fromFloor":   prevFloor,
+				"toFloor":     car.CurFloor,
+				"fromState":   elevatorStateName(prevState),
+				"toState":     elevatorStateName(car.State),
+				"fromCounter": prevCounter,
+				"counter":     car.Counter,
+			})
+		}
 		if car.State == models.DoorsOpening && (prevFloor != car.CurFloor || prevState != models.DoorsOpening || prevCounter > 0) {
 			arrivals = append(arrivals, ArrivalEvent{
 				CarID: carID(s.Cars, car),
 				Floor: car.CurFloor,
 				Tick:  s.Tick + 1,
 			})
+			s.Logger.Record(s.Tick+1, "car_arrived", arrivals[len(arrivals)-1])
 		}
 	}
 	s.Tick += 1
@@ -102,19 +136,27 @@ func (s *Simulation) update() {
 	s.AdvanceTick()
 }
 
-func (s *Simulation) CallCar(newFloor int) {
+func (s *Simulation) CallCar(newFloor int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.AutoMode {
+		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "manual calls disabled while auto mode is enabled"})
+		return false
+	}
+
 	if newFloor < 1 {
-		return
+		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "floor must be >= 1"})
+		return false
 	}
 	if s.NumFloors > 0 && newFloor > s.NumFloors {
-		return
+		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "floor exceeds configured numFloors"})
+		return false
 	}
 
 	if len(s.Cars) == 0 {
-		return
+		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "simulation has no cars"})
+		return false
 	}
 
 	var bestCar *elevator.Elevator
@@ -130,7 +172,8 @@ func (s *Simulation) CallCar(newFloor int) {
 		}
 	}
 	if bestCar == nil {
-		return
+		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "no eligible car"})
+		return false
 	}
 	// Add the instruction to the best car
 	bestCar.AddInstruction([]models.ElevatorInstruction{
@@ -150,6 +193,112 @@ func (s *Simulation) CallCar(newFloor int) {
 			Duration: 2,
 		},
 	})
+	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
+		"floor": newFloor,
+		"carId": carID(s.Cars, bestCar),
+	})
+	return true
+}
+
+func (s *Simulation) RecordRejectedCall(reason string, data interface{}) {
+	s.mu.RLock()
+	tick := s.Tick
+	s.mu.RUnlock()
+	s.Logger.Record(tick, "call_rejected", map[string]interface{}{
+		"reason": reason,
+		"data":   data,
+	})
+}
+
+func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if minCalls < 0 {
+		minCalls = 0
+	}
+	if maxCalls < minCalls {
+		maxCalls = minCalls
+	}
+	s.AutoMode = enabled
+	s.MinAutoCalls = minCalls
+	s.MaxAutoCalls = maxCalls
+	s.Logger.Record(s.Tick, "auto_mode_changed", map[string]interface{}{
+		"enabled":  enabled,
+		"minCalls": minCalls,
+		"maxCalls": maxCalls,
+	})
+}
+
+func (s *Simulation) GenerateAutoCalls() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.AutoMode || s.NumFloors < 1 || s.MinAutoCalls == 0 && s.MaxAutoCalls == 0 {
+		return nil
+	}
+	if s.Tick%5 != 0 {
+		return nil
+	}
+
+	maxCalls := s.MaxAutoCalls
+	if maxCalls > s.NumFloors {
+		maxCalls = s.NumFloors
+	}
+	minCalls := s.MinAutoCalls
+	if minCalls > maxCalls {
+		minCalls = maxCalls
+	}
+	callCount := minCalls
+	if maxCalls > minCalls {
+		callCount += rand.Intn(maxCalls - minCalls + 1)
+	}
+
+	floors := rand.Perm(s.NumFloors)
+	called := make([]int, 0, callCount)
+	for _, floorIndex := range floors[:callCount] {
+		floor := floorIndex + 1
+		called = append(called, floor)
+		s.callCarLocked(floor)
+	}
+	return called
+}
+
+func (s *Simulation) callCarLocked(newFloor int) bool {
+	if newFloor < 1 || s.NumFloors > 0 && newFloor > s.NumFloors || len(s.Cars) == 0 {
+		return false
+	}
+
+	var bestCar *elevator.Elevator
+	bestWeight := 0
+	for _, car := range s.Cars {
+		if car == nil {
+			continue
+		}
+		weight := car.GetWeight(newFloor)
+		if bestCar == nil || weight < bestWeight {
+			bestCar = car
+			bestWeight = weight
+		}
+	}
+	if bestCar == nil {
+		return false
+	}
+	bestCar.AddInstruction([]models.ElevatorInstruction{
+		{NewState: models.DoorsOpening, Floor: newFloor, Duration: 2},
+		{NewState: models.DoorsClosing, Floor: newFloor, Duration: 2},
+		{NewState: models.Idle, Floor: newFloor, Duration: 2},
+	})
+	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
+		"floor":  newFloor,
+		"carId":  carID(s.Cars, bestCar),
+		"source": "auto",
+	})
+	return true
+}
+
+func (s *Simulation) Events() []logger.Event {
+	return s.Logger.Events()
 }
 
 func (s *Simulation) Snapshot() Snapshot {
@@ -171,9 +320,12 @@ func (s *Simulation) Snapshot() Snapshot {
 	}
 
 	return Snapshot{
-		Tick:      s.Tick,
-		NumFloors: s.NumFloors,
-		Cars:      cars,
+		Tick:         s.Tick,
+		NumFloors:    s.NumFloors,
+		Cars:         cars,
+		AutoMode:     s.AutoMode,
+		MinAutoCalls: s.MinAutoCalls,
+		MaxAutoCalls: s.MaxAutoCalls,
 	}
 }
 
@@ -184,4 +336,21 @@ func carID(cars []*elevator.Elevator, target *elevator.Elevator) int {
 		}
 	}
 	return 0
+}
+
+func elevatorStateName(state models.ElevatorState) string {
+	switch state {
+	case models.Idle:
+		return "idle"
+	case models.DoorsOpening:
+		return "doors_opening"
+	case models.DoorsClosing:
+		return "doors_closing"
+	case models.MovingUp:
+		return "moving_up"
+	case models.MovingDown:
+		return "moving_down"
+	default:
+		return "unknown"
+	}
 }

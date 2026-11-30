@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"elevator-sim/internal/elevator"
+	"elevator-sim/internal/logger"
 	"elevator-sim/internal/models"
 )
 
@@ -208,5 +209,34 @@ func TestCallCarTieChoosesFirstCar(t *testing.T) {
 	}
 	if len(secondCar.Queue) != 0 {
 		t.Fatalf("secondCar queue length = %d, want 0", len(secondCar.Queue))
+	}
+}
+
+func TestCallCarRejectedInAutoMode(t *testing.T) {
+	car := &elevator.Elevator{CurFloor: 1, State: models.Idle}
+	s := &Simulation{Cars: []*elevator.Elevator{car}, NumFloors: 8, AutoMode: true}
+
+	if s.CallCar(5) {
+		t.Fatal("CallCar returned true while auto mode is enabled")
+	}
+	if len(car.Queue) != 0 {
+		t.Fatalf("car queue length = %d, want 0", len(car.Queue))
+	}
+}
+
+func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
+	s := &Simulation{
+		Cars:         []*elevator.Elevator{{CurFloor: 1, State: models.Idle}},
+		NumFloors:    8,
+		Tick:         5,
+		AutoMode:     true,
+		MinAutoCalls: 2,
+		MaxAutoCalls: 2,
+		Logger:       &logger.Logger{},
+	}
+
+	calls := s.GenerateAutoCalls()
+	if len(calls) != 2 {
+		t.Fatalf("generated calls = %d, want 2", len(calls))
 	}
 }
