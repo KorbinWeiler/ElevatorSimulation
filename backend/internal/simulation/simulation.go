@@ -175,27 +175,11 @@ func (s *Simulation) CallCar(newFloor int) bool {
 		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "no eligible car"})
 		return false
 	}
-	// Add the instruction to the best car
-	bestCar.AddInstruction([]models.ElevatorInstruction{
-		{
-			NewState: models.DoorsOpening,
-			Floor:    newFloor,
-			Duration: 2,
-		},
-		{
-			NewState: models.DoorsClosing,
-			Floor:    newFloor,
-			Duration: 2,
-		},
-		{
-			NewState: models.Idle,
-			Floor:    newFloor,
-			Duration: 2,
-		},
-	})
+	destination := s.addRiderTrip(bestCar, newFloor)
 	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
-		"floor": newFloor,
-		"carId": carID(s.Cars, bestCar),
+		"floor":       newFloor,
+		"destination": destination,
+		"carId":       carID(s.Cars, bestCar),
 	})
 	return true
 }
@@ -284,17 +268,71 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 	if bestCar == nil {
 		return false
 	}
-	bestCar.AddInstruction([]models.ElevatorInstruction{
-		{NewState: models.DoorsOpening, Floor: newFloor, Duration: 2},
-		{NewState: models.DoorsClosing, Floor: newFloor, Duration: 2},
-		{NewState: models.Idle, Floor: newFloor, Duration: 2},
-	})
+	destination := s.addRiderTrip(bestCar, newFloor)
 	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
-		"floor":  newFloor,
-		"carId":  carID(s.Cars, bestCar),
-		"source": "auto",
+		"floor":       newFloor,
+		"destination": destination,
+		"carId":       carID(s.Cars, bestCar),
+		"source":      "auto",
 	})
 	return true
+}
+
+func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
+	car.AddInstruction([]models.ElevatorInstruction{
+		{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2},
+		{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2},
+		{NewState: models.Idle, Floor: pickupFloor, Duration: 2},
+	})
+
+	if s.NumFloors < 2 {
+		return pickupFloor
+	}
+
+	destination := rand.Intn(s.NumFloors-1) + 1
+	if destination >= pickupFloor {
+		destination++
+	}
+
+	pickupIndex := -1
+	for index := len(car.Queue) - 1; index >= 0; index-- {
+		instruction := car.Queue[index]
+		if instruction.Floor == pickupFloor && instruction.NewState == models.Idle {
+			pickupIndex = index
+			break
+		}
+	}
+	if pickupIndex == -1 {
+		return destination
+	}
+
+	travelState := models.MovingUp
+	step := 1
+	if destination < pickupFloor {
+		travelState = models.MovingDown
+		step = -1
+	}
+
+	journey := make([]models.ElevatorInstruction, 0)
+	for floor := pickupFloor + step; floor != destination; floor += step {
+		journey = append(journey, models.ElevatorInstruction{
+			NewState: travelState,
+			Floor:    floor,
+			Duration: 2,
+		})
+	}
+	journey = append(journey,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 2},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: destination, Duration: 2},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: destination, Duration: 2},
+	)
+
+	updatedQueue := make([]models.ElevatorInstruction, 0, len(car.Queue)+len(journey))
+	updatedQueue = append(updatedQueue, car.Queue[:pickupIndex+1]...)
+	updatedQueue = append(updatedQueue, journey...)
+	updatedQueue = append(updatedQueue, car.Queue[pickupIndex+1:]...)
+	car.Queue = updatedQueue
+	return destination
 }
 
 func (s *Simulation) Events() []logger.Event {

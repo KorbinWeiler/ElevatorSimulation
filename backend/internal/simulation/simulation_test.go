@@ -164,15 +164,25 @@ func TestCallCarWithNoCars(t *testing.T) {
 func TestCallCarAddsDoorInstructionsToBestCar(t *testing.T) {
 	bestCar := &elevator.Elevator{CurFloor: 4, State: models.Idle}
 	otherCar := &elevator.Elevator{CurFloor: 9, State: models.Idle}
-	s := &Simulation{Cars: []*elevator.Elevator{bestCar, otherCar}}
+	s := &Simulation{Cars: []*elevator.Elevator{bestCar, otherCar}, NumFloors: 10}
 
 	s.CallCar(5)
 
-	if len(bestCar.Queue) != 3 {
-		t.Fatalf("bestCar queue length = %d, want 3", len(bestCar.Queue))
+	if len(bestCar.Queue) < 6 {
+		t.Fatalf("bestCar queue length = %d, want pickup and destination instructions", len(bestCar.Queue))
 	}
 	if bestCar.Queue[0].NewState != models.DoorsOpening || bestCar.Queue[0].Floor != 5 {
 		t.Fatalf("bestCar queue[0] = %+v, want DoorsOpening at floor 5", bestCar.Queue[0])
+	}
+	destinationFloor := 0
+	for _, instruction := range bestCar.Queue[3:] {
+		if instruction.NewState == models.DoorsOpening {
+			destinationFloor = instruction.Floor
+			break
+		}
+	}
+	if destinationFloor == 0 || destinationFloor == 5 {
+		t.Fatalf("destination floor = %d, want a different floor from pickup 5", destinationFloor)
 	}
 	if bestCar.Queue[1].NewState != models.DoorsClosing || bestCar.Queue[1].Floor != 5 {
 		t.Fatalf("bestCar queue[1] = %+v, want DoorsClosing at floor 5", bestCar.Queue[1])
@@ -188,12 +198,12 @@ func TestCallCarAddsDoorInstructionsToBestCar(t *testing.T) {
 func TestCallCarTieChoosesFirstCar(t *testing.T) {
 	firstCar := &elevator.Elevator{CurFloor: 2, State: models.Idle}
 	secondCar := &elevator.Elevator{CurFloor: 2, State: models.Idle}
-	s := &Simulation{Cars: []*elevator.Elevator{firstCar, secondCar}}
+	s := &Simulation{Cars: []*elevator.Elevator{firstCar, secondCar}, NumFloors: 10}
 
 	s.CallCar(6)
 
-	if len(firstCar.Queue) != 6 {
-		t.Fatalf("firstCar queue length = %d, want 6", len(firstCar.Queue))
+	if len(firstCar.Queue) < 7 {
+		t.Fatalf("firstCar queue length = %d, want pickup plus destination", len(firstCar.Queue))
 	}
 	if firstCar.Queue[0].NewState != models.MovingUp || firstCar.Queue[0].Floor != 3 {
 		t.Fatalf("firstCar queue[0] = %+v, want MovingUp at floor 3", firstCar.Queue[0])
