@@ -39,3 +39,25 @@ func TestRecordStoresEventInMemoryAndJSONLines(t *testing.T) {
 		t.Fatalf("JSON Lines content = %q", content)
 	}
 }
+
+func TestRecordLimitsEventsInMemory(t *testing.T) {
+	eventLogger, err := New("")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	for tick := 1; tick <= maxInMemoryEvents+1; tick++ {
+		eventLogger.Record(tick, "tick", nil)
+	}
+
+	events := eventLogger.Events()
+	if len(events) != maxInMemoryEvents {
+		t.Fatalf("events length = %d, want %d", len(events), maxInMemoryEvents)
+	}
+	if events[0].Tick != 2 {
+		t.Fatalf("first retained tick = %d, want 2", events[0].Tick)
+	}
+	if events[len(events)-1].Tick != maxInMemoryEvents+1 {
+		t.Fatalf("last retained tick = %d, want %d", events[len(events)-1].Tick, maxInMemoryEvents+1)
+	}
+}

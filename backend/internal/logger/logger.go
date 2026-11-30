@@ -23,6 +23,8 @@ type Logger struct {
 	file   *os.File
 }
 
+const maxInMemoryEvents = 1000
+
 func New(path string) (*Logger, error) {
 	l := &Logger{}
 	if path == "" {
@@ -55,7 +57,12 @@ func (l *Logger) Record(tick int, eventType string, data interface{}) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.events = append(l.events, event)
+	if len(l.events) == maxInMemoryEvents {
+		copy(l.events, l.events[1:])
+		l.events[len(l.events)-1] = event
+	} else {
+		l.events = append(l.events, event)
+	}
 
 	if l.file != nil {
 		_ = json.NewEncoder(l.file).Encode(event)
