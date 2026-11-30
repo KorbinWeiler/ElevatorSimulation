@@ -481,10 +481,10 @@ func (s *Simulation) trafficDestinationFloor(pickupFloor int) int {
 	mode := s.effectiveTrafficMode()
 	excluded := map[int]bool{pickupFloor: true}
 	if mode == "down_peak" && s.NumFloors > 1 {
-		excluded = map[int]bool{pickupFloor: true, 1: false}
-		if !excluded[1] {
+		if pickupFloor != 1 {
 			return 1
 		}
+		excluded = map[int]bool{1: true}
 	}
 	if mode == "up_peak" && pickupFloor == 1 {
 		return s.weightedFloor(excluded)
