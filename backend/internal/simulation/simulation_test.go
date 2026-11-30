@@ -240,6 +240,44 @@ func TestCallCarRejectedInAutoMode(t *testing.T) {
 	}
 }
 
+func TestDailyTrafficCycleChangesEveryTenMinutes(t *testing.T) {
+	s := &Simulation{TrafficMode: "daily", Tick: 0}
+	if s.effectiveTrafficMode() != "up_peak" {
+		t.Fatalf("tick 0 mode = %s, want up_peak", s.effectiveTrafficMode())
+	}
+	s.Tick = 120
+	if s.effectiveTrafficMode() != "lunch" {
+		t.Fatalf("tick 120 mode = %s, want lunch", s.effectiveTrafficMode())
+	}
+	s.Tick = 240
+	if s.effectiveTrafficMode() != "down_peak" {
+		t.Fatalf("tick 240 mode = %s, want down_peak", s.effectiveTrafficMode())
+	}
+}
+
+func TestUpPeakPickupUsesLobby(t *testing.T) {
+	s := &Simulation{
+		TrafficMode: "up_peak",
+		NumFloors:   8,
+		Occupancy:   []int{1, 10, 10, 10, 10, 10, 10, 10},
+	}
+	excluded := make(map[int]bool)
+	if floor := s.trafficPickupFloor(excluded); floor != 1 {
+		t.Fatalf("up-peak pickup = %d, want lobby floor 1", floor)
+	}
+}
+
+func TestDownPeakDestinationUsesLobby(t *testing.T) {
+	s := &Simulation{
+		TrafficMode: "down_peak",
+		NumFloors:   8,
+		Occupancy:   []int{10, 10, 10, 10, 10, 10, 10, 10},
+	}
+	if floor := s.trafficDestinationFloor(7); floor != 1 {
+		t.Fatalf("down-peak destination = %d, want lobby floor 1", floor)
+	}
+}
+
 func TestWeightedFloorSkipsUnoccupiedFloors(t *testing.T) {
 	s := &Simulation{NumFloors: 4, Occupancy: []int{0, 0, 0, 12}}
 

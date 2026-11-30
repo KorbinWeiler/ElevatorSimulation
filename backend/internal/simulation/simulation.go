@@ -37,6 +37,8 @@ type Snapshot struct {
 	MaxAutoCalls int        `json:"maxAutoCalls"`
 	Zones        []Zone     `json:"zones"`
 	Occupancy    []int      `json:"occupancy"`
+	Speed        float64    `json:"speed"`
+	TrafficMode  string     `json:"trafficMode"`
 }
 
 type ArrivalEvent struct {
@@ -56,6 +58,8 @@ type Simulation struct {
 	MaxAutoCalls int
 	Zones        []Zone
 	Occupancy    []int
+	Speed        float64
+	TrafficMode  string
 }
 
 func TicksToSeconds(curTicks int) int {
@@ -72,6 +76,8 @@ func NewSim(floors int, cars int) *Simulation {
 		AutoMode:     true,
 		MinAutoCalls: 1,
 		MaxAutoCalls: 3,
+		Speed:        1,
+		TrafficMode:  "random",
 	}
 	s.Configure(floors, cars)
 	return s
@@ -243,6 +249,7 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 	if minCalls < 0 {
 		minCalls = 0
 	}
+
 	if maxCalls < minCalls {
 		maxCalls = minCalls
 	}
@@ -253,6 +260,22 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 		"enabled":  enabled,
 		"minCalls": minCalls,
 		"maxCalls": maxCalls,
+	})
+}
+
+func (s *Simulation) ConfigureSpeed(speed float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Speed = speed
+	s.Logger.Record(s.Tick, "speed_changed", map[string]interface{}{"speed": speed})
+}
+
+func (s *Simulation) ConfigureTrafficMode(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.TrafficMode = mode
+	s.Logger.Record(s.Tick, "traffic_mode_changed", map[string]interface{}{
+		"trafficMode": mode,
 	})
 }
 
@@ -283,7 +306,7 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	called := make([]int, 0, callCount)
 	excluded := make(map[int]bool, callCount)
 	for len(called) < callCount {
-		floor := s.weightedFloor(excluded)
+		floor := s.trafficPickupFloor(excluded)
 		if floor == 0 {
 			break
 		}
@@ -329,7 +352,7 @@ func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
 		return pickupFloor
 	}
 
-	destination := s.weightedFloor(map[int]bool{pickupFloor: true})
+	destination := s.trafficDestinationFloor(pickupFloor)
 	if destination == 0 {
 		return pickupFloor
 	}
@@ -374,6 +397,99 @@ func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
 		models.ElevatorInstruction{NewState: models.Idle, Floor: destination, Duration: 2},
 	)
 	return destination
+}
+
+func (s *Simulation) effectiveTrafficMode() string {
+	if s.TrafficMode != "daily" {
+		return s.TrafficMode
+	}
+	switch (s.Tick / 120) % 3 {
+	case 0:
+		return "up_peak"
+	case 1:
+		return "lunch"
+	default:
+		return "down_peak"
+	}
+}
+
+func (s *Simulation) trafficPickupFloor(excluded map[int]bool) int {
+	mode := s.effectiveTrafficMode()
+	if mode == "up_peak" {
+		if !excluded[1] {
+			return 1
+		}
+		excluded = copyExcluded(excluded)
+		excluded[1] = true
+	}
+	if mode == "down_peak" && s.NumFloors > 1 {
+		eligible := make(map[int]bool)
+		for floor := 2; floor <= s.NumFloors; floor++ {
+			if !excluded[floor] {
+				eligible[floor] = true
+			}
+		}
+		if len(eligible) > 0 {
+			return s.weightedFloorExcluding(excluded, eligible)
+		}
+	}
+	return s.weightedFloor(excluded)
+}
+
+func copyExcluded(excluded map[int]bool) map[int]bool {
+	result := make(map[int]bool, len(excluded))
+	for floor, value := range excluded {
+		result[floor] = value
+	}
+	return result
+}
+
+func (s *Simulation) weightedFloorExcluding(excluded map[int]bool, eligibleFloors map[int]bool) int {
+	eligible := make([]int, 0, len(eligibleFloors))
+	totalWeight := 0
+	for floor := range eligibleFloors {
+		if excluded[floor] {
+			continue
+		}
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if weight > 0 {
+			eligible = append(eligible, floor)
+			totalWeight += weight
+		}
+	}
+	if totalWeight == 0 {
+		return 0
+	}
+	pick := rand.Intn(totalWeight)
+	for _, floor := range eligible {
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if pick < weight {
+			return floor
+		}
+		pick -= weight
+	}
+	return eligible[len(eligible)-1]
+}
+
+func (s *Simulation) trafficDestinationFloor(pickupFloor int) int {
+	mode := s.effectiveTrafficMode()
+	excluded := map[int]bool{pickupFloor: true}
+	if mode == "down_peak" && s.NumFloors > 1 {
+		excluded = map[int]bool{pickupFloor: true, 1: false}
+		if !excluded[1] {
+			return 1
+		}
+	}
+	if mode == "up_peak" && pickupFloor == 1 {
+		return s.weightedFloor(excluded)
+	}
+	return s.weightedFloor(excluded)
 }
 
 func (s *Simulation) weightedFloor(excluded map[int]bool) int {
@@ -441,6 +557,8 @@ func (s *Simulation) Snapshot() Snapshot {
 		MaxAutoCalls: s.MaxAutoCalls,
 		Zones:        append([]Zone(nil), s.Zones...),
 		Occupancy:    append([]int(nil), s.Occupancy...),
+		Speed:        s.Speed,
+		TrafficMode:  s.TrafficMode,
 	}
 }
 

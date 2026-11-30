@@ -44,7 +44,45 @@ function App() {
   const [occupancy, setOccupancy] = useState(DEFAULT_OCCUPANCY)
   const [draftFloors, setDraftFloors] = useState(DEFAULT_FLOORS)
   const [zoneCount, setZoneCount] = useState(2)
+  const [speed, setSpeed] = useState(1)
+  const [trafficMode, setTrafficMode] = useState('random')
   const socketRef = useRef(null)
+
+  const updateTrafficMode = async (nextMode) => {
+    try {
+      setApiError('')
+      const response = await fetch('/api/traffic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trafficMode: nextMode }),
+      })
+      if (!response.ok) {
+        throw new Error(`Failed to update traffic mode (${response.status})`)
+      }
+      const snapshot = await response.json()
+      setTrafficMode(snapshot.trafficMode)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to update traffic mode')
+    }
+  }
+
+  const updateSpeed = async (nextSpeed) => {
+    try {
+      setApiError('')
+      const response = await fetch('/api/speed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speed: nextSpeed }),
+      })
+      if (!response.ok) {
+        throw new Error(`Failed to update speed (${response.status})`)
+      }
+      const snapshot = await response.json()
+      setSpeed(snapshot.speed)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to update speed')
+    }
+  }
 
   const updateMode = async (nextAutoMode, nextMinCalls = minAutoCalls, nextMaxCalls = maxAutoCalls) => {
     const minCalls = Math.min(nextMinCalls, nextMaxCalls)
@@ -179,7 +217,7 @@ function App() {
         const payload = JSON.parse(event.data)
         const { type, data } = payload
 
-        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated') {
+        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated' || type === 'speed_updated' || type === 'traffic_updated') {
           setFloors(data.numFloors)
           setCarCount(data.cars.length)
           setCars(mapCarStates(data.cars))
@@ -189,6 +227,8 @@ function App() {
           setZones(data.zones)
           setOccupancy(data.occupancy)
           setDraftFloors(data.numFloors)
+          setSpeed(data.speed ?? 1)
+          setTrafficMode(data.trafficMode ?? 'random')
           if (type === 'config_updated') {
             setPendingCalls([])
           }
@@ -373,6 +413,39 @@ function App() {
               </label>
             </div>
           )}
+        </div>
+
+        <div className="traffic-controls">
+          <label htmlFor="traffic-mode">Traffic model</label>
+          <select
+            id="traffic-mode"
+            value={trafficMode}
+            onChange={(event) => updateTrafficMode(event.target.value)}
+          >
+            <option value="random">Complete Random</option>
+            <option value="up_peak">Morning Up-Peak</option>
+            <option value="lunch">Lunch</option>
+            <option value="down_peak">Evening Down-Peak</option>
+            <option value="daily">Daily Cycle</option>
+          </select>
+          {trafficMode === 'daily' && <small>10 simulated minutes per phase</small>}
+        </div>
+
+        <div className="speed-controls">
+          <span>Simulation speed</span>
+          <div className="speed-options" aria-label="Simulation speed">
+            {[0.25, 0.5, 1, 1.5, 2].map((option) => (
+              <button
+                type="button"
+                key={option}
+                className={speed === option ? 'selected' : ''}
+                aria-pressed={speed === option}
+                onClick={() => updateSpeed(option)}
+              >
+                {option}x
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="status-card">
