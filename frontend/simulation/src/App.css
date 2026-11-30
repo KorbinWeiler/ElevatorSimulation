@@ -67,6 +67,96 @@
 
 .config-form input:focus { border-color: #6dcb72; box-shadow: 0 0 0 3px rgba(109,203,114,.12); }
 
+.mode-controls {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #dde1d7;
+  border-radius: 8px;
+  background: white;
+}
+
+.mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 44px;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.mode-toggle > span:first-child {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.mode-toggle small {
+  color: #858a7e;
+  font-size: 9px;
+}
+
+.mode-toggle input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mode-toggle input:focus-visible + .toggle-track {
+  outline: 2px solid #6dcb72;
+  outline-offset: 3px;
+}
+
+.toggle-track {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  background: #cfd4c8;
+  transition: background 180ms ease;
+}
+
+.toggle-track span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 4px rgba(0,0,0,.18);
+  transition: transform 180ms ease;
+}
+
+.mode-toggle input:checked + .toggle-track {
+  background: #69c96f;
+}
+
+.mode-toggle input:checked + .toggle-track span {
+  transform: translateX(18px);
+}
+
+.call-range {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid #e7e9e2;
+}
+
+.call-range label {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 6px;
+  color: #62675d;
+  font-size: 9px;
+}
+
+.call-range input {
+  width: 100%;
+  accent-color: #69c96f;
+}
+
 .apply-button,
 .run-button {
   height: 42px;

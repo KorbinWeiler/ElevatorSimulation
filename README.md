@@ -8,6 +8,8 @@ Run the backend from [backend/main.go](backend/main.go). It starts an HTTP serve
   - JSON body: `{ "numFloors": 8, "numCars": 3 }`
 - `POST /api/call` enqueues a floor call.
   - JSON body: `{ "floor": 6 }`
+- `GET /api/log` returns the backend event log, including each event's simulation tick and `simulationTime` formatted as `HH:MM:SS`.
+- Events are also appended as JSON Lines to `elevator-events.jsonl` in the backend working directory.
 - `GET /ws` opens a WebSocket stream for live simulation events.
   - `snapshot`: full state when connecting
   - `tick`: emitted each simulation tick with car states

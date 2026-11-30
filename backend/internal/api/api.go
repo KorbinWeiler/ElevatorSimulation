@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +32,12 @@ type callRequest struct {
 	Floor int `json:"floor"`
 }
 
+type modeRequest struct {
+	AutoMode     bool `json:"autoMode"`
+	MinAutoCalls int  `json:"minAutoCalls"`
+	MaxAutoCalls int  `json:"maxAutoCalls"`
+}
+
 type eventEnvelope struct {
 	Type string      `json:"type"`
 	Data interface{} `json:"data"`
@@ -42,12 +50,26 @@ type tickEvent struct {
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		return origin == "http://"+r.Host || origin == "https://"+r.Host
+		return isAllowedOrigin(r.Header.Get("Origin"), r.Host)
 	},
+}
+
+func isAllowedOrigin(originHeader string, requestHost string) bool {
+	if originHeader == "" {
+		return true
+	}
+
+	origin, err := url.Parse(originHeader)
+	if err != nil || origin.Scheme == "" || origin.Host == "" {
+		return false
+	}
+
+	if strings.EqualFold(origin.Host, requestHost) {
+		return true
+	}
+
+	hostname := strings.ToLower(origin.Hostname())
+	return hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1"
 }
 
 func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
@@ -64,6 +86,8 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", server.handleUpdateConfig)
 	mux.HandleFunc("/api/call", server.handleCallElevator)
+	mux.HandleFunc("/api/mode", server.handleUpdateMode)
+	mux.HandleFunc("/api/log", server.handleGetLog)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
 
@@ -94,6 +118,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 
 	var request configRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		s.sim.RecordRejectedCall("invalid configuration payload", nil)
 		http.Error(w, "invalid request payload", http.StatusBadRequest)
 		return
 	}
@@ -136,22 +161,63 @@ func (s *Server) handleCallElevator(w http.ResponseWriter, r *http.Request) {
 
 	var request callRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		s.sim.RecordRejectedCall("invalid call payload", nil)
 		http.Error(w, "invalid request payload", http.StatusBadRequest)
 		return
 	}
 
 	if request.Floor < 1 {
+		s.sim.RecordRejectedCall("floor must be >= 1", request)
 		http.Error(w, "floor must be >= 1", http.StatusBadRequest)
 		return
 	}
 	snapshot := s.sim.Snapshot()
 	if request.Floor > snapshot.NumFloors {
+		s.sim.RecordRejectedCall("floor must be within configured numFloors", request)
 		http.Error(w, "floor must be within configured numFloors", http.StatusBadRequest)
 		return
 	}
 
-	s.sim.CallCar(request.Floor)
+	if !s.sim.CallCar(request.Floor) {
+		http.Error(w, "manual calls are disabled in auto mode", http.StatusConflict)
+		return
+	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) handleUpdateMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request modeRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+	if request.MinAutoCalls < 0 || request.MaxAutoCalls < request.MinAutoCalls {
+		http.Error(w, "auto call range must satisfy 0 <= minCalls <= maxCalls", http.StatusBadRequest)
+		return
+	}
+
+	s.sim.ConfigureAutoMode(request.AutoMode, request.MinAutoCalls, request.MaxAutoCalls)
+	snapshot := s.sim.Snapshot()
+	s.broadcast("mode_updated", snapshot)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.sim.Events())
 }
 
 func (s *Server) readPump(conn *websocket.Conn) {
@@ -169,8 +235,12 @@ func (s *Server) tickLoop() {
 
 	for range ticker.C {
 		arrivals := s.sim.AdvanceTick()
+		autoCalls := s.sim.GenerateAutoCalls()
 		snapshot := s.sim.Snapshot()
 		s.broadcast("tick", tickEvent{Tick: snapshot.Tick, Cars: snapshot.Cars})
+		if len(autoCalls) > 0 {
+			s.broadcast("auto_calls", map[string]interface{}{"floors": autoCalls, "tick": snapshot.Tick})
+		}
 		for _, arrival := range arrivals {
 			s.broadcast("car_arrived", arrival)
 		}

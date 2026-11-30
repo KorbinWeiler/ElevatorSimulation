@@ -35,7 +35,36 @@ function App() {
   const [cars, setCars] = useState([])
   const [apiError, setApiError] = useState('')
   const [shouldConnect, setShouldConnect] = useState(true)
+  const [autoMode, setAutoMode] = useState(true)
+  const [minAutoCalls, setMinAutoCalls] = useState(1)
+  const [maxAutoCalls, setMaxAutoCalls] = useState(3)
   const socketRef = useRef(null)
+
+  const updateMode = async (nextAutoMode, nextMinCalls = minAutoCalls, nextMaxCalls = maxAutoCalls) => {
+    const minCalls = Math.min(nextMinCalls, nextMaxCalls)
+    const maxCalls = Math.max(nextMinCalls, nextMaxCalls)
+    try {
+      setApiError('')
+      const response = await fetch('/api/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          autoMode: nextAutoMode,
+          minAutoCalls: minCalls,
+          maxAutoCalls: maxCalls,
+        }),
+      })
+      if (!response.ok) {
+        throw new Error(`Failed to update mode (${response.status})`)
+      }
+      const snapshot = await response.json()
+      setAutoMode(snapshot.autoMode)
+      setMinAutoCalls(snapshot.minAutoCalls)
+      setMaxAutoCalls(snapshot.maxAutoCalls)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to update mode')
+    }
+  }
 
   const applyConfiguration = async (event) => {
     event.preventDefault()
@@ -106,10 +135,13 @@ function App() {
         const payload = JSON.parse(event.data)
         const { type, data } = payload
 
-        if (type === 'snapshot' || type === 'config_updated') {
+        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated') {
           setFloors(data.numFloors)
           setCarCount(data.cars.length)
           setCars(mapCarStates(data.cars))
+          setAutoMode(data.autoMode)
+          setMinAutoCalls(data.minAutoCalls)
+          setMaxAutoCalls(data.maxAutoCalls)
           if (type === 'config_updated') {
             setPendingCalls([])
           }
@@ -123,6 +155,16 @@ function App() {
 
         if (type === 'car_arrived') {
           setPendingCalls((calls) => calls.filter((floor) => floor !== data.floor))
+        }
+
+        if (type === 'auto_calls') {
+          setPendingCalls((calls) => {
+            const nextCalls = [...calls]
+            data.floors.forEach((floor) => {
+              if (!nextCalls.includes(floor)) nextCalls.push(floor)
+            })
+            return nextCalls
+          })
         }
       } catch {
         setApiError('Received invalid WebSocket data')
@@ -165,6 +207,58 @@ function App() {
           <button className="apply-button" type="submit">Apply layout</button>
         </form>
 
+        <div className="mode-controls">
+          <label className="mode-toggle">
+            <span>
+              <strong>Auto mode</strong>
+              <small>{autoMode ? 'Calls generated automatically' : 'Manual call buttons enabled'}</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={autoMode}
+              onChange={(event) => updateMode(event.target.checked)}
+            />
+            <span className="toggle-track" aria-hidden="true"><span /></span>
+          </label>
+
+          {autoMode && (
+            <div className="call-range">
+              <label>
+                <span>Minimum calls</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="8"
+                  value={minAutoCalls}
+                  onChange={(event) => {
+                    const value = Number(event.target.value)
+                    const nextMin = Math.min(value, maxAutoCalls)
+                    setMinAutoCalls(nextMin)
+                    updateMode(true, nextMin, maxAutoCalls)
+                  }}
+                />
+                <strong>{minAutoCalls}</strong>
+              </label>
+              <label>
+                <span>Maximum calls</span>
+                <input
+                  type="range"
+                  min="0"
+                  max={floors}
+                  value={maxAutoCalls}
+                  onChange={(event) => {
+                    const value = Number(event.target.value)
+                    const nextMax = Math.max(value, minAutoCalls)
+                    setMaxAutoCalls(nextMax)
+                    updateMode(true, minAutoCalls, nextMax)
+                  }}
+                />
+                <strong>{maxAutoCalls}</strong>
+              </label>
+            </div>
+          )}
+        </div>
+
         <div className="status-card">
           <div>
             <span className={`status-dot ${running ? 'active' : ''}`} />
@@ -203,12 +297,14 @@ function App() {
               return (
                 <div className="floor-call" style={{ top: `${top}%` }} key={floor}>
                   <span>{String(floor).padStart(2, '0')}</span>
-                  <button
-                    type="button"
-                    className={pendingCalls.includes(floor) ? 'called' : ''}
-                    onClick={() => callElevator(floor)}
-                    aria-label={`Call elevator to floor ${floor}`}
-                  >{pendingCalls.includes(floor) ? '•' : '+'}</button>
+                  {!autoMode && (
+                    <button
+                      type="button"
+                      className={pendingCalls.includes(floor) ? 'called' : ''}
+                      onClick={() => callElevator(floor)}
+                      aria-label={`Call elevator to floor ${floor}`}
+                    >{pendingCalls.includes(floor) ? '•' : '+'}</button>
+                  )}
                 </div>
               )
             })}
