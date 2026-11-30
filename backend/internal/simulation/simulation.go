@@ -3,11 +3,16 @@ package simulation
 import (
 	"math/rand"
 	"sync"
+	"time"
 
 	"elevator-sim/internal/elevator"
 	"elevator-sim/internal/logger"
 	"elevator-sim/internal/models"
 )
+
+func init() {
+	rand.Seed(time.Now().UnixNano())
+}
 
 type CarState struct {
 	ID       int                  `json:"id"`
