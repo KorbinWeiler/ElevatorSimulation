@@ -102,6 +102,11 @@
   pointer-events: none;
 }
 
+.mode-toggle input:focus-visible + .toggle-track {
+  outline: 2px solid #6dcb72;
+  outline-offset: 3px;
+}
+
 .toggle-track {
   position: relative;
   width: 40px;
