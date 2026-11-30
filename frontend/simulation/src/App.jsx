@@ -244,7 +244,7 @@ function App() {
                 <input
                   type="range"
                   min="0"
-                  max="8"
+                  max={floors}
                   value={maxAutoCalls}
                   onChange={(event) => {
                     const value = Number(event.target.value)
