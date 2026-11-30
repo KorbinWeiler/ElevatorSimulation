@@ -22,6 +22,12 @@ type CarState struct {
 	QueueLen int                  `json:"queueLen"`
 }
 
+type Zone struct {
+	Name       string `json:"name"`
+	StartFloor int    `json:"startFloor"`
+	EndFloor   int    `json:"endFloor"`
+}
+
 type Snapshot struct {
 	Tick         int        `json:"tick"`
 	NumFloors    int        `json:"numFloors"`
@@ -29,6 +35,10 @@ type Snapshot struct {
 	AutoMode     bool       `json:"autoMode"`
 	MinAutoCalls int        `json:"minAutoCalls"`
 	MaxAutoCalls int        `json:"maxAutoCalls"`
+	Zones        []Zone     `json:"zones"`
+	Occupancy    []int      `json:"occupancy"`
+	Speed        float64    `json:"speed"`
+	TrafficMode  string     `json:"trafficMode"`
 }
 
 type ArrivalEvent struct {
@@ -46,6 +56,10 @@ type Simulation struct {
 	AutoMode     bool
 	MinAutoCalls int
 	MaxAutoCalls int
+	Zones        []Zone
+	Occupancy    []int
+	Speed        float64
+	TrafficMode  string
 }
 
 func TicksToSeconds(curTicks int) int {
@@ -62,6 +76,8 @@ func NewSim(floors int, cars int) *Simulation {
 		AutoMode:     true,
 		MinAutoCalls: 1,
 		MaxAutoCalls: 3,
+		Speed:        1,
+		TrafficMode:  "random",
 	}
 	s.Configure(floors, cars)
 	return s
@@ -81,11 +97,34 @@ func (s *Simulation) makeCars(cars int) []*elevator.Elevator {
 }
 
 func (s *Simulation) Configure(floors int, cars int) {
+	occupancy := make([]int, floors)
+	for floor := range occupancy {
+		occupancy[floor] = 10
+	}
+	zones := []Zone{{Name: "All floors", StartFloor: 1, EndFloor: floors}}
+	s.ConfigureBuilding(floors, cars, zones, occupancy)
+}
+
+func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occupancy []int) {
 	if floors < 2 {
 		floors = 2
 	}
 	if cars < 1 {
 		cars = 1
+	}
+	if len(zones) == 0 {
+		zones = []Zone{{Name: "All floors", StartFloor: 1, EndFloor: floors}}
+	}
+	if len(occupancy) != floors {
+		occupancy = make([]int, floors)
+		for floor := range occupancy {
+			occupancy[floor] = 10
+		}
+	}
+	for index := range occupancy {
+		if occupancy[index] < 0 {
+			occupancy[index] = 0
+		}
 	}
 
 	s.mu.Lock()
@@ -93,9 +132,13 @@ func (s *Simulation) Configure(floors int, cars int) {
 	s.NumFloors = floors
 	s.Tick = 0
 	s.Cars = s.makeCars(cars)
+	s.Zones = append([]Zone(nil), zones...)
+	s.Occupancy = append([]int(nil), occupancy...)
 	s.Logger.Record(s.Tick, "configuration_changed", map[string]interface{}{
 		"numFloors": floors,
 		"numCars":   cars,
+		"zones":     zones,
+		"occupancy": occupancy,
 	})
 }
 
@@ -206,6 +249,7 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 	if minCalls < 0 {
 		minCalls = 0
 	}
+
 	if maxCalls < minCalls {
 		maxCalls = minCalls
 	}
@@ -216,6 +260,22 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 		"enabled":  enabled,
 		"minCalls": minCalls,
 		"maxCalls": maxCalls,
+	})
+}
+
+func (s *Simulation) ConfigureSpeed(speed float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Speed = speed
+	s.Logger.Record(s.Tick, "speed_changed", map[string]interface{}{"speed": speed})
+}
+
+func (s *Simulation) ConfigureTrafficMode(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.TrafficMode = mode
+	s.Logger.Record(s.Tick, "traffic_mode_changed", map[string]interface{}{
+		"trafficMode": mode,
 	})
 }
 
@@ -243,10 +303,14 @@ func (s *Simulation) GenerateAutoCalls() []int {
 		callCount += rand.Intn(maxCalls - minCalls + 1)
 	}
 
-	floors := rand.Perm(s.NumFloors)
 	called := make([]int, 0, callCount)
-	for _, floorIndex := range floors[:callCount] {
-		floor := floorIndex + 1
+	excluded := make(map[int]bool, callCount)
+	for len(called) < callCount {
+		floor := s.trafficPickupFloor(excluded)
+		if floor == 0 {
+			break
+		}
+		excluded[floor] = true
 		called = append(called, floor)
 		s.callCarLocked(floor)
 	}
@@ -284,60 +348,182 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 }
 
 func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
-	car.AddInstruction([]models.ElevatorInstruction{
-		{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2},
-		{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2},
-		{NewState: models.Idle, Floor: pickupFloor, Duration: 2},
-	})
-
 	if s.NumFloors < 2 {
 		return pickupFloor
 	}
 
-	destination := rand.Intn(s.NumFloors-1) + 1
-	if destination >= pickupFloor {
-		destination++
+	destination := s.trafficDestinationFloor(pickupFloor)
+	if destination == 0 {
+		return pickupFloor
 	}
 
-	pickupIndex := -1
-	for index := len(car.Queue) - 1; index >= 0; index-- {
-		instruction := car.Queue[index]
-		if instruction.Floor == pickupFloor && instruction.NewState == models.Idle {
-			pickupIndex = index
-			break
+	startFloor := car.CurFloor
+	if len(car.Queue) > 0 {
+		startFloor = car.Queue[len(car.Queue)-1].Floor
+	}
+
+	appendFloorRoute := func(fromFloor int, toFloor int) {
+		if toFloor == fromFloor {
+			return
+		}
+		state := models.MovingUp
+		step := 1
+		if toFloor < fromFloor {
+			state = models.MovingDown
+			step = -1
+		}
+		for floor := fromFloor + step; ; floor += step {
+			car.Queue = append(car.Queue, models.ElevatorInstruction{
+				NewState: state,
+				Floor:    floor,
+				Duration: 2,
+			})
+			if floor == toFloor {
+				break
+			}
 		}
 	}
-	if pickupIndex == -1 {
-		return destination
-	}
 
-	travelState := models.MovingUp
-	step := 1
-	if destination < pickupFloor {
-		travelState = models.MovingDown
-		step = -1
-	}
-
-	journey := make([]models.ElevatorInstruction, 0)
-	for floor := pickupFloor + step; floor != destination; floor += step {
-		journey = append(journey, models.ElevatorInstruction{
-			NewState: travelState,
-			Floor:    floor,
-			Duration: 2,
-		})
-	}
-	journey = append(journey,
-		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 2},
+	appendFloorRoute(startFloor, pickupFloor)
+	car.Queue = append(car.Queue,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: pickupFloor, Duration: 2},
+	)
+	appendFloorRoute(pickupFloor, destination)
+	car.Queue = append(car.Queue,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 4},
 		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: destination, Duration: 2},
 		models.ElevatorInstruction{NewState: models.Idle, Floor: destination, Duration: 2},
 	)
-
-	updatedQueue := make([]models.ElevatorInstruction, 0, len(car.Queue)+len(journey))
-	updatedQueue = append(updatedQueue, car.Queue[:pickupIndex+1]...)
-	updatedQueue = append(updatedQueue, journey...)
-	updatedQueue = append(updatedQueue, car.Queue[pickupIndex+1:]...)
-	car.Queue = updatedQueue
 	return destination
+}
+
+func (s *Simulation) effectiveTrafficMode() string {
+	if s.TrafficMode != "daily" {
+		return s.TrafficMode
+	}
+	switch (s.Tick / 120) % 3 {
+	case 0:
+		return "up_peak"
+	case 1:
+		return "lunch"
+	default:
+		return "down_peak"
+	}
+}
+
+func (s *Simulation) trafficPickupFloor(excluded map[int]bool) int {
+	mode := s.effectiveTrafficMode()
+	if mode == "up_peak" {
+		if !excluded[1] {
+			return 1
+		}
+		excluded = copyExcluded(excluded)
+		excluded[1] = true
+	}
+	if mode == "down_peak" && s.NumFloors > 1 {
+		eligible := make(map[int]bool)
+		for floor := 2; floor <= s.NumFloors; floor++ {
+			if !excluded[floor] {
+				eligible[floor] = true
+			}
+		}
+		if len(eligible) > 0 {
+			return s.weightedFloorExcluding(excluded, eligible)
+		}
+	}
+	return s.weightedFloor(excluded)
+}
+
+func copyExcluded(excluded map[int]bool) map[int]bool {
+	result := make(map[int]bool, len(excluded))
+	for floor, value := range excluded {
+		result[floor] = value
+	}
+	return result
+}
+
+func (s *Simulation) weightedFloorExcluding(excluded map[int]bool, eligibleFloors map[int]bool) int {
+	eligible := make([]int, 0, len(eligibleFloors))
+	totalWeight := 0
+	for floor := range eligibleFloors {
+		if excluded[floor] {
+			continue
+		}
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if weight > 0 {
+			eligible = append(eligible, floor)
+			totalWeight += weight
+		}
+	}
+	if totalWeight == 0 {
+		return 0
+	}
+	pick := rand.Intn(totalWeight)
+	for _, floor := range eligible {
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if pick < weight {
+			return floor
+		}
+		pick -= weight
+	}
+	return eligible[len(eligible)-1]
+}
+
+func (s *Simulation) trafficDestinationFloor(pickupFloor int) int {
+	mode := s.effectiveTrafficMode()
+	excluded := map[int]bool{pickupFloor: true}
+	if mode == "down_peak" && s.NumFloors > 1 {
+		if pickupFloor != 1 {
+			return 1
+		}
+		excluded = map[int]bool{1: true}
+	}
+	if mode == "up_peak" && pickupFloor == 1 {
+		return s.weightedFloor(excluded)
+	}
+	return s.weightedFloor(excluded)
+}
+
+func (s *Simulation) weightedFloor(excluded map[int]bool) int {
+	eligible := make([]int, 0, s.NumFloors)
+	totalWeight := 0
+	for floor := 1; floor <= s.NumFloors; floor++ {
+		if excluded[floor] {
+			continue
+		}
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if weight > 0 {
+			eligible = append(eligible, floor)
+			totalWeight += weight
+		}
+	}
+	if totalWeight == 0 {
+		return 0
+	}
+
+	pick := rand.Intn(totalWeight)
+	for _, floor := range eligible {
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if pick < weight {
+			return floor
+		}
+		pick -= weight
+	}
+	return eligible[len(eligible)-1]
 }
 
 func (s *Simulation) Events() []logger.Event {
@@ -369,6 +555,10 @@ func (s *Simulation) Snapshot() Snapshot {
 		AutoMode:     s.AutoMode,
 		MinAutoCalls: s.MinAutoCalls,
 		MaxAutoCalls: s.MaxAutoCalls,
+		Zones:        append([]Zone(nil), s.Zones...),
+		Occupancy:    append([]int(nil), s.Occupancy...),
+		Speed:        s.Speed,
+		TrafficMode:  s.TrafficMode,
 	}
 }
 

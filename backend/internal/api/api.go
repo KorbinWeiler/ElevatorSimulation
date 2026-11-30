@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 type Server struct {
 	sim          *simulation.Simulation
 	tickInterval time.Duration
+	baseInterval time.Duration
+	speedChanges chan float64
 	httpServer   *http.Server
 
 	clients   map[*websocket.Conn]struct{}
@@ -24,8 +27,10 @@ type Server struct {
 }
 
 type configRequest struct {
-	NumFloors int `json:"numFloors"`
-	NumCars   int `json:"numCars"`
+	NumFloors int               `json:"numFloors"`
+	NumCars   int               `json:"numCars"`
+	Zones     []simulation.Zone `json:"zones"`
+	Occupancy []int             `json:"occupancy"`
 }
 
 type callRequest struct {
@@ -36,6 +41,14 @@ type modeRequest struct {
 	AutoMode     bool `json:"autoMode"`
 	MinAutoCalls int  `json:"minAutoCalls"`
 	MaxAutoCalls int  `json:"maxAutoCalls"`
+}
+
+type speedRequest struct {
+	Speed float64 `json:"speed"`
+}
+
+type trafficRequest struct {
+	TrafficMode string `json:"trafficMode"`
 }
 
 type eventEnvelope struct {
@@ -80,6 +93,8 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	server := &Server{
 		sim:          sim,
 		tickInterval: tickInterval,
+		baseInterval: tickInterval,
+		speedChanges: make(chan float64, 1),
 		clients:      make(map[*websocket.Conn]struct{}),
 	}
 
@@ -87,6 +102,8 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux.HandleFunc("/api/config", server.handleUpdateConfig)
 	mux.HandleFunc("/api/call", server.handleCallElevator)
 	mux.HandleFunc("/api/mode", server.handleUpdateMode)
+	mux.HandleFunc("/api/speed", server.handleUpdateSpeed)
+	mux.HandleFunc("/api/traffic", server.handleUpdateTraffic)
 	mux.HandleFunc("/api/log", server.handleGetLog)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
@@ -127,14 +144,55 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "numFloors must be >= 2 and numCars must be >= 1", http.StatusBadRequest)
 		return
 	}
+	if len(request.Occupancy) != request.NumFloors {
+		http.Error(w, "occupancy must contain one non-negative value per floor", http.StatusBadRequest)
+		return
+	}
+	for _, occupancy := range request.Occupancy {
+		if occupancy < 0 {
+			http.Error(w, "occupancy values must be non-negative", http.StatusBadRequest)
+			return
+		}
+	}
+	if err := validateZones(request.Zones, request.NumFloors); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
-	s.sim.Configure(request.NumFloors, request.NumCars)
+	s.sim.ConfigureBuilding(request.NumFloors, request.NumCars, request.Zones, request.Occupancy)
 	snapshot := s.sim.Snapshot()
 	s.broadcast("config_updated", snapshot)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func validateZones(zones []simulation.Zone, floors int) error {
+	if len(zones) == 0 {
+		return fmt.Errorf("at least one zone is required")
+	}
+	covered := make([]bool, floors)
+	for _, zone := range zones {
+		if strings.TrimSpace(zone.Name) == "" {
+			return fmt.Errorf("zone names cannot be empty")
+		}
+		if zone.StartFloor < 1 || zone.EndFloor < zone.StartFloor || zone.EndFloor > floors {
+			return fmt.Errorf("zone %q must use a valid floor range", zone.Name)
+		}
+		for floor := zone.StartFloor; floor <= zone.EndFloor; floor++ {
+			if covered[floor-1] {
+				return fmt.Errorf("zone ranges cannot overlap at floor %d", floor)
+			}
+			covered[floor-1] = true
+		}
+	}
+	for index, isCovered := range covered {
+		if !isCovered {
+			return fmt.Errorf("floor %d is not assigned to a zone", index+1)
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +268,79 @@ func (s *Server) handleUpdateMode(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(snapshot)
 }
 
+func (s *Server) handleUpdateSpeed(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request speedRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	validSpeed := false
+	for _, speed := range []float64{0.25, 0.5, 1, 1.5, 2} {
+		if request.Speed == speed {
+			validSpeed = true
+			break
+		}
+	}
+	if !validSpeed {
+		http.Error(w, "speed must be 0.25, 0.5, 1, 1.5, or 2", http.StatusBadRequest)
+		return
+	}
+
+	s.sim.ConfigureSpeed(request.Speed)
+sendLoop:
+	for {
+		select {
+		case s.speedChanges <- request.Speed:
+			break sendLoop
+		default:
+			select {
+			case <-s.speedChanges:
+			default:
+			}
+		}
+	}
+	snapshot := s.sim.Snapshot()
+	s.broadcast("speed_updated", snapshot)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func (s *Server) handleUpdateTraffic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request trafficRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+	validModes := map[string]bool{
+		"random": true, "up_peak": true, "lunch": true,
+		"down_peak": true, "daily": true,
+	}
+	if !validModes[request.TrafficMode] {
+		http.Error(w, "invalid traffic mode", http.StatusBadRequest)
+		return
+	}
+
+	s.sim.ConfigureTrafficMode(request.TrafficMode)
+	snapshot := s.sim.Snapshot()
+	s.broadcast("traffic_updated", snapshot)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
 func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -233,16 +364,26 @@ func (s *Server) tickLoop() {
 	ticker := time.NewTicker(s.tickInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		arrivals := s.sim.AdvanceTick()
-		autoCalls := s.sim.GenerateAutoCalls()
-		snapshot := s.sim.Snapshot()
-		s.broadcast("tick", tickEvent{Tick: snapshot.Tick, Cars: snapshot.Cars})
-		if len(autoCalls) > 0 {
-			s.broadcast("auto_calls", map[string]interface{}{"floors": autoCalls, "tick": snapshot.Tick})
-		}
-		for _, arrival := range arrivals {
-			s.broadcast("car_arrived", arrival)
+	for {
+		select {
+		case speed := <-s.speedChanges:
+			interval := time.Duration(float64(s.baseInterval) / speed)
+			if interval < time.Millisecond {
+				interval = time.Millisecond
+			}
+			s.tickInterval = interval
+			ticker.Reset(interval)
+		case <-ticker.C:
+			arrivals := s.sim.AdvanceTick()
+			autoCalls := s.sim.GenerateAutoCalls()
+			snapshot := s.sim.Snapshot()
+			s.broadcast("tick", tickEvent{Tick: snapshot.Tick, Cars: snapshot.Cars})
+			if len(autoCalls) > 0 {
+				s.broadcast("auto_calls", map[string]interface{}{"floors": autoCalls, "tick": snapshot.Tick})
+			}
+			for _, arrival := range arrivals {
+				s.broadcast("car_arrived", arrival)
+			}
 		}
 	}
 }

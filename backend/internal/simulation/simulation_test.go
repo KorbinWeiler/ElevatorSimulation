@@ -171,11 +171,14 @@ func TestCallCarAddsDoorInstructionsToBestCar(t *testing.T) {
 	if len(bestCar.Queue) < 6 {
 		t.Fatalf("bestCar queue length = %d, want pickup and destination instructions", len(bestCar.Queue))
 	}
-	if bestCar.Queue[0].NewState != models.DoorsOpening || bestCar.Queue[0].Floor != 5 {
-		t.Fatalf("bestCar queue[0] = %+v, want DoorsOpening at floor 5", bestCar.Queue[0])
+	if bestCar.Queue[0].NewState != models.MovingUp || bestCar.Queue[0].Floor != 5 {
+		t.Fatalf("bestCar queue[0] = %+v, want arrival movement at floor 5", bestCar.Queue[0])
+	}
+	if bestCar.Queue[1].NewState != models.DoorsOpening || bestCar.Queue[1].Floor != 5 {
+		t.Fatalf("bestCar queue[1] = %+v, want DoorsOpening at floor 5", bestCar.Queue[1])
 	}
 	destinationFloor := 0
-	for _, instruction := range bestCar.Queue[3:] {
+	for _, instruction := range bestCar.Queue[4:] {
 		if instruction.NewState == models.DoorsOpening {
 			destinationFloor = instruction.Floor
 			break
@@ -184,11 +187,11 @@ func TestCallCarAddsDoorInstructionsToBestCar(t *testing.T) {
 	if destinationFloor == 0 || destinationFloor == 5 {
 		t.Fatalf("destination floor = %d, want a different floor from pickup 5", destinationFloor)
 	}
-	if bestCar.Queue[1].NewState != models.DoorsClosing || bestCar.Queue[1].Floor != 5 {
-		t.Fatalf("bestCar queue[1] = %+v, want DoorsClosing at floor 5", bestCar.Queue[1])
+	if bestCar.Queue[2].NewState != models.DoorsClosing || bestCar.Queue[2].Floor != 5 {
+		t.Fatalf("bestCar queue[2] = %+v, want DoorsClosing at floor 5", bestCar.Queue[2])
 	}
-	if bestCar.Queue[2].NewState != models.Idle || bestCar.Queue[2].Floor != 5 {
-		t.Fatalf("bestCar queue[2] = %+v, want Idle at floor 5", bestCar.Queue[2])
+	if bestCar.Queue[3].NewState != models.Idle || bestCar.Queue[3].Floor != 5 {
+		t.Fatalf("bestCar queue[3] = %+v, want Idle at floor 5", bestCar.Queue[3])
 	}
 	if len(otherCar.Queue) != 0 {
 		t.Fatalf("otherCar queue length = %d, want 0", len(otherCar.Queue))
@@ -214,8 +217,11 @@ func TestCallCarTieChoosesFirstCar(t *testing.T) {
 	if firstCar.Queue[2].NewState != models.MovingUp || firstCar.Queue[2].Floor != 5 {
 		t.Fatalf("firstCar queue[2] = %+v, want MovingUp at floor 5", firstCar.Queue[2])
 	}
-	if firstCar.Queue[3].NewState != models.DoorsOpening || firstCar.Queue[3].Floor != 6 {
-		t.Fatalf("firstCar queue[3] = %+v, want DoorsOpening at floor 6", firstCar.Queue[3])
+	if firstCar.Queue[3].NewState != models.MovingUp || firstCar.Queue[3].Floor != 6 {
+		t.Fatalf("firstCar queue[3] = %+v, want MovingUp at floor 6", firstCar.Queue[3])
+	}
+	if firstCar.Queue[4].NewState != models.DoorsOpening || firstCar.Queue[4].Floor != 6 {
+		t.Fatalf("firstCar queue[4] = %+v, want DoorsOpening at floor 6", firstCar.Queue[4])
 	}
 	if len(secondCar.Queue) != 0 {
 		t.Fatalf("secondCar queue length = %d, want 0", len(secondCar.Queue))
@@ -232,6 +238,125 @@ func TestCallCarRejectedInAutoMode(t *testing.T) {
 	if len(car.Queue) != 0 {
 		t.Fatalf("car queue length = %d, want 0", len(car.Queue))
 	}
+}
+
+func TestDailyTrafficCycleChangesEveryTenMinutes(t *testing.T) {
+	s := &Simulation{TrafficMode: "daily", Tick: 0}
+	if s.effectiveTrafficMode() != "up_peak" {
+		t.Fatalf("tick 0 mode = %s, want up_peak", s.effectiveTrafficMode())
+	}
+	s.Tick = 120
+	if s.effectiveTrafficMode() != "lunch" {
+		t.Fatalf("tick 120 mode = %s, want lunch", s.effectiveTrafficMode())
+	}
+	s.Tick = 240
+	if s.effectiveTrafficMode() != "down_peak" {
+		t.Fatalf("tick 240 mode = %s, want down_peak", s.effectiveTrafficMode())
+	}
+}
+
+func TestUpPeakPickupUsesLobby(t *testing.T) {
+	s := &Simulation{
+		TrafficMode: "up_peak",
+		NumFloors:   8,
+		Occupancy:   []int{1, 10, 10, 10, 10, 10, 10, 10},
+	}
+	excluded := make(map[int]bool)
+	if floor := s.trafficPickupFloor(excluded); floor != 1 {
+		t.Fatalf("up-peak pickup = %d, want lobby floor 1", floor)
+	}
+}
+
+func TestDownPeakDestinationUsesLobby(t *testing.T) {
+	s := &Simulation{
+		TrafficMode: "down_peak",
+		NumFloors:   8,
+		Occupancy:   []int{10, 10, 10, 10, 10, 10, 10, 10},
+	}
+	if floor := s.trafficDestinationFloor(7); floor != 1 {
+		t.Fatalf("down-peak destination = %d, want lobby floor 1", floor)
+	}
+}
+
+func TestWeightedFloorSkipsUnoccupiedFloors(t *testing.T) {
+	s := &Simulation{NumFloors: 4, Occupancy: []int{0, 0, 0, 12}}
+
+	for index := 0; index < 20; index++ {
+		if floor := s.weightedFloor(nil); floor != 4 {
+			t.Fatalf("weighted floor = %d, want only occupied floor 4", floor)
+		}
+	}
+}
+
+func TestRiderDestinationTravelsOneFloorAtATime(t *testing.T) {
+	car := &elevator.Elevator{CurFloor: 2, State: models.Idle}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car},
+		NumFloors: 6,
+		Occupancy: []int{1, 1, 0, 0, 0, 10},
+	}
+
+	s.addRiderTrip(car, 2)
+	pickupEnd := -1
+	for index, instruction := range car.Queue {
+		if instruction.NewState == models.Idle && instruction.Floor == 2 {
+			pickupEnd = index
+			break
+		}
+	}
+	if pickupEnd == -1 {
+		t.Fatal("pickup instructions not found")
+	}
+	for floor := 3; floor <= 6; floor++ {
+		instruction := car.Queue[pickupEnd+floor-2]
+		if instruction.Floor != floor {
+			t.Fatalf("destination queue floor = %d, want %d", instruction.Floor, floor)
+		}
+		if instruction.NewState != models.MovingUp {
+			t.Fatalf("destination state at floor %d = %d, want MovingUp", floor, instruction.NewState)
+		}
+	}
+}
+
+func TestRiderTripDoesNotSpliceBackIntoExistingQueue(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 5,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 8, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car},
+		NumFloors: 8,
+		Occupancy: []int{10, 0, 0, 0, 1, 0, 0, 0},
+	}
+
+	s.addRiderTrip(car, 5)
+
+	if car.Queue[0].Floor != 8 {
+		t.Fatalf("existing queue floor = %d, want 8", car.Queue[0].Floor)
+	}
+	for index := 1; index < len(car.Queue); index++ {
+		instruction := car.Queue[index]
+		if instruction.NewState != models.MovingUp && instruction.NewState != models.MovingDown {
+			continue
+		}
+		previous := car.Queue[index-1]
+		if previous.NewState != models.MovingUp && previous.NewState != models.MovingDown {
+			continue
+		}
+		if absInt(instruction.Floor-previous.Floor) != 1 {
+			t.Fatalf("route jumps from floor %d to %d", previous.Floor, instruction.Floor)
+		}
+	}
+}
+
+func absInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
