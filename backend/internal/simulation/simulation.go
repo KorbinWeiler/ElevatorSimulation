@@ -22,6 +22,12 @@ type CarState struct {
 	QueueLen int                  `json:"queueLen"`
 }
 
+type Zone struct {
+	Name       string `json:"name"`
+	StartFloor int    `json:"startFloor"`
+	EndFloor   int    `json:"endFloor"`
+}
+
 type Snapshot struct {
 	Tick         int        `json:"tick"`
 	NumFloors    int        `json:"numFloors"`
@@ -29,6 +35,8 @@ type Snapshot struct {
 	AutoMode     bool       `json:"autoMode"`
 	MinAutoCalls int        `json:"minAutoCalls"`
 	MaxAutoCalls int        `json:"maxAutoCalls"`
+	Zones        []Zone     `json:"zones"`
+	Occupancy    []int      `json:"occupancy"`
 }
 
 type ArrivalEvent struct {
@@ -46,6 +54,8 @@ type Simulation struct {
 	AutoMode     bool
 	MinAutoCalls int
 	MaxAutoCalls int
+	Zones        []Zone
+	Occupancy    []int
 }
 
 func TicksToSeconds(curTicks int) int {
@@ -81,11 +91,34 @@ func (s *Simulation) makeCars(cars int) []*elevator.Elevator {
 }
 
 func (s *Simulation) Configure(floors int, cars int) {
+	occupancy := make([]int, floors)
+	for floor := range occupancy {
+		occupancy[floor] = 10
+	}
+	zones := []Zone{{Name: "All floors", StartFloor: 1, EndFloor: floors}}
+	s.ConfigureBuilding(floors, cars, zones, occupancy)
+}
+
+func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occupancy []int) {
 	if floors < 2 {
 		floors = 2
 	}
 	if cars < 1 {
 		cars = 1
+	}
+	if len(zones) == 0 {
+		zones = []Zone{{Name: "All floors", StartFloor: 1, EndFloor: floors}}
+	}
+	if len(occupancy) != floors {
+		occupancy = make([]int, floors)
+		for floor := range occupancy {
+			occupancy[floor] = 10
+		}
+	}
+	for index := range occupancy {
+		if occupancy[index] < 0 {
+			occupancy[index] = 0
+		}
 	}
 
 	s.mu.Lock()
@@ -93,9 +126,13 @@ func (s *Simulation) Configure(floors int, cars int) {
 	s.NumFloors = floors
 	s.Tick = 0
 	s.Cars = s.makeCars(cars)
+	s.Zones = append([]Zone(nil), zones...)
+	s.Occupancy = append([]int(nil), occupancy...)
 	s.Logger.Record(s.Tick, "configuration_changed", map[string]interface{}{
 		"numFloors": floors,
 		"numCars":   cars,
+		"zones":     zones,
+		"occupancy": occupancy,
 	})
 }
 
@@ -243,10 +280,14 @@ func (s *Simulation) GenerateAutoCalls() []int {
 		callCount += rand.Intn(maxCalls - minCalls + 1)
 	}
 
-	floors := rand.Perm(s.NumFloors)
 	called := make([]int, 0, callCount)
-	for _, floorIndex := range floors[:callCount] {
-		floor := floorIndex + 1
+	excluded := make(map[int]bool, callCount)
+	for len(called) < callCount {
+		floor := s.weightedFloor(excluded)
+		if floor == 0 {
+			break
+		}
+		excluded[floor] = true
 		called = append(called, floor)
 		s.callCarLocked(floor)
 	}
@@ -294,9 +335,9 @@ func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
 		return pickupFloor
 	}
 
-	destination := rand.Intn(s.NumFloors-1) + 1
-	if destination >= pickupFloor {
-		destination++
+	destination := s.weightedFloor(map[int]bool{pickupFloor: true})
+	if destination == 0 {
+		return pickupFloor
 	}
 
 	pickupIndex := -1
@@ -340,6 +381,40 @@ func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
 	return destination
 }
 
+func (s *Simulation) weightedFloor(excluded map[int]bool) int {
+	eligible := make([]int, 0, s.NumFloors)
+	totalWeight := 0
+	for floor := 1; floor <= s.NumFloors; floor++ {
+		if excluded[floor] {
+			continue
+		}
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if weight > 0 {
+			eligible = append(eligible, floor)
+			totalWeight += weight
+		}
+	}
+	if totalWeight == 0 {
+		return 0
+	}
+
+	pick := rand.Intn(totalWeight)
+	for _, floor := range eligible {
+		weight := 1
+		if len(s.Occupancy) == s.NumFloors {
+			weight = s.Occupancy[floor-1]
+		}
+		if pick < weight {
+			return floor
+		}
+		pick -= weight
+	}
+	return eligible[len(eligible)-1]
+}
+
 func (s *Simulation) Events() []logger.Event {
 	return s.Logger.Events()
 }
@@ -369,6 +444,8 @@ func (s *Simulation) Snapshot() Snapshot {
 		AutoMode:     s.AutoMode,
 		MinAutoCalls: s.MinAutoCalls,
 		MaxAutoCalls: s.MaxAutoCalls,
+		Zones:        append([]Zone(nil), s.Zones...),
+		Occupancy:    append([]int(nil), s.Occupancy...),
 	}
 }
 

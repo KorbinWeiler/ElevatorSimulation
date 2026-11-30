@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -24,8 +25,10 @@ type Server struct {
 }
 
 type configRequest struct {
-	NumFloors int `json:"numFloors"`
-	NumCars   int `json:"numCars"`
+	NumFloors int               `json:"numFloors"`
+	NumCars   int               `json:"numCars"`
+	Zones     []simulation.Zone `json:"zones"`
+	Occupancy []int             `json:"occupancy"`
 }
 
 type callRequest struct {
@@ -127,14 +130,55 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "numFloors must be >= 2 and numCars must be >= 1", http.StatusBadRequest)
 		return
 	}
+	if len(request.Occupancy) != request.NumFloors {
+		http.Error(w, "occupancy must contain one non-negative value per floor", http.StatusBadRequest)
+		return
+	}
+	for _, occupancy := range request.Occupancy {
+		if occupancy < 0 {
+			http.Error(w, "occupancy values must be non-negative", http.StatusBadRequest)
+			return
+		}
+	}
+	if err := validateZones(request.Zones, request.NumFloors); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
-	s.sim.Configure(request.NumFloors, request.NumCars)
+	s.sim.ConfigureBuilding(request.NumFloors, request.NumCars, request.Zones, request.Occupancy)
 	snapshot := s.sim.Snapshot()
 	s.broadcast("config_updated", snapshot)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func validateZones(zones []simulation.Zone, floors int) error {
+	if len(zones) == 0 {
+		return fmt.Errorf("at least one zone is required")
+	}
+	covered := make([]bool, floors)
+	for _, zone := range zones {
+		if strings.TrimSpace(zone.Name) == "" {
+			return fmt.Errorf("zone names cannot be empty")
+		}
+		if zone.StartFloor < 1 || zone.EndFloor < zone.StartFloor || zone.EndFloor > floors {
+			return fmt.Errorf("zone %q must use a valid floor range", zone.Name)
+		}
+		for floor := zone.StartFloor; floor <= zone.EndFloor; floor++ {
+			if covered[floor-1] {
+				return fmt.Errorf("zone ranges cannot overlap at floor %d", floor)
+			}
+			covered[floor-1] = true
+		}
+	}
+	for index, isCovered := range covered {
+		if !isCovered {
+			return fmt.Errorf("floor %d is not assigned to a zone", index+1)
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,28 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"elevator-sim/internal/simulation"
+)
+
+func TestValidateZones(t *testing.T) {
+	valid := []simulation.Zone{
+		{Name: "Lobby", StartFloor: 1, EndFloor: 2},
+		{Name: "Offices", StartFloor: 3, EndFloor: 8},
+	}
+	if err := validateZones(valid, 8); err != nil {
+		t.Fatalf("valid zones rejected: %v", err)
+	}
+
+	invalid := []simulation.Zone{
+		{Name: "Low rise", StartFloor: 1, EndFloor: 4},
+		{Name: "High rise", StartFloor: 4, EndFloor: 8},
+	}
+	if err := validateZones(invalid, 8); err == nil {
+		t.Fatal("overlapping zones were accepted")
+	}
+}
 
 func TestIsAllowedOrigin(t *testing.T) {
 	tests := []struct {

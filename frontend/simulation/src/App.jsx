@@ -4,6 +4,8 @@ import './App.css'
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 const DEFAULT_FLOORS = 8
 const DEFAULT_CARS = 3
+const DEFAULT_OCCUPANCY = Array.from({ length: DEFAULT_FLOORS }, () => 10)
+const DEFAULT_ZONES = [{ name: 'All floors', startFloor: 1, endFloor: DEFAULT_FLOORS }]
 
 const stateToDirection = (state) => {
   if (state === 3) return 'up'
@@ -38,6 +40,10 @@ function App() {
   const [autoMode, setAutoMode] = useState(true)
   const [minAutoCalls, setMinAutoCalls] = useState(1)
   const [maxAutoCalls, setMaxAutoCalls] = useState(3)
+  const [zones, setZones] = useState(DEFAULT_ZONES)
+  const [occupancy, setOccupancy] = useState(DEFAULT_OCCUPANCY)
+  const [draftFloors, setDraftFloors] = useState(DEFAULT_FLOORS)
+  const [zoneCount, setZoneCount] = useState(2)
   const socketRef = useRef(null)
 
   const updateMode = async (nextAutoMode, nextMinCalls = minAutoCalls, nextMaxCalls = maxAutoCalls) => {
@@ -78,7 +84,12 @@ function App() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ numFloors: nextFloors, numCars: nextCars }),
+        body: JSON.stringify({
+          numFloors: nextFloors,
+          numCars: nextCars,
+          zones,
+          occupancy,
+        }),
       })
 
       if (!response.ok) {
@@ -89,6 +100,9 @@ function App() {
       setFloors(snapshot.numFloors)
       setCarCount(snapshot.cars.length)
       setCars(mapCarStates(snapshot.cars))
+      setZones(snapshot.zones)
+      setOccupancy(snapshot.occupancy)
+      setDraftFloors(snapshot.numFloors)
       setPendingCalls([])
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to update configuration')
@@ -114,6 +128,36 @@ function App() {
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to call elevator')
     }
+  }
+
+  const resizeFloorConfig = (nextFloors) => {
+    const floorCount = clamp(Number(nextFloors) || DEFAULT_FLOORS, 2, 20)
+    setDraftFloors(floorCount)
+    setOccupancy((current) => Array.from({ length: floorCount }, (_, index) => current[index] ?? 10))
+    setZones((current) => current.map((zone, index) => ({
+      ...zone,
+      startFloor: Math.min(zone.startFloor, floorCount),
+      endFloor: index === current.length - 1 ? floorCount : Math.min(zone.endFloor, floorCount),
+    })))
+  }
+
+  const generateZones = () => {
+    const count = clamp(zoneCount, 1, draftFloors)
+    const generated = []
+    let startFloor = 1
+    for (let index = 0; index < count; index += 1) {
+      const remainingFloors = draftFloors - startFloor + 1
+      const remainingZones = count - index
+      const endFloor = startFloor + Math.ceil(remainingFloors / remainingZones) - 1
+      generated.push({ name: `Zone ${index + 1}`, startFloor, endFloor })
+      startFloor = endFloor + 1
+    }
+    setZones(generated)
+  }
+
+  const updateZone = (index, field, value) => {
+    setZones((current) => current.map((zone, zoneIndex) =>
+      zoneIndex === index ? { ...zone, [field]: value } : zone))
   }
 
   useEffect(() => {
@@ -142,6 +186,9 @@ function App() {
           setAutoMode(data.autoMode)
           setMinAutoCalls(data.minAutoCalls)
           setMaxAutoCalls(data.maxAutoCalls)
+          setZones(data.zones)
+          setOccupancy(data.occupancy)
+          setDraftFloors(data.numFloors)
           if (type === 'config_updated') {
             setPendingCalls([])
           }
@@ -202,8 +249,77 @@ function App() {
           </label>
           <label>
             <span>Floors</span>
-            <input name="floors" type="number" min="2" max="20" defaultValue={floors} />
+            <input
+              name="floors"
+              type="number"
+              min="2"
+              max="20"
+              value={draftFloors}
+              onChange={(event) => resizeFloorConfig(event.target.value)}
+            />
           </label>
+          <details className="building-config">
+            <summary>Zones & occupancy</summary>
+            <div className="zone-helper">
+              <label>
+                <span>Auto-create zones</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={draftFloors}
+                  value={zoneCount}
+                  onChange={(event) => setZoneCount(Number(event.target.value))}
+                />
+              </label>
+              <button type="button" onClick={generateZones}>Generate ranges</button>
+            </div>
+
+            <div className="zone-list">
+              {zones.map((zone, index) => (
+                <div className="zone-row" key={`${index}-${zone.startFloor}`}>
+                  <input
+                    aria-label={`Zone ${index + 1} name`}
+                    value={zone.name}
+                    onChange={(event) => updateZone(index, 'name', event.target.value)}
+                  />
+                  <input
+                    aria-label={`Zone ${index + 1} start floor`}
+                    type="number"
+                    min="1"
+                    max={draftFloors}
+                    value={zone.startFloor}
+                    onChange={(event) => updateZone(index, 'startFloor', Number(event.target.value))}
+                  />
+                  <span>–</span>
+                  <input
+                    aria-label={`Zone ${index + 1} end floor`}
+                    type="number"
+                    min="1"
+                    max={draftFloors}
+                    value={zone.endFloor}
+                    onChange={(event) => updateZone(index, 'endFloor', Number(event.target.value))}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="occupancy-list">
+              <p>People per floor</p>
+              {occupancy.map((people, index) => (
+                <label key={index}>
+                  <span>Floor {index + 1}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={people}
+                    onChange={(event) => setOccupancy((current) => current.map((value, floorIndex) =>
+                      floorIndex === index ? Math.max(0, Number(event.target.value)) : value))}
+                  />
+                </label>
+              ))}
+            </div>
+          </details>
+
           <button className="apply-button" type="submit">Apply layout</button>
         </form>
 
@@ -286,6 +402,7 @@ function App() {
           <div className="metrics">
             <span><strong>{floors}</strong> floors</span>
             <span><strong>{carCount}</strong> cars</span>
+            <span><strong>{zones.length}</strong> zones</span>
           </div>
         </header>
 
@@ -294,9 +411,18 @@ function App() {
             {Array.from({ length: floors }, (_, index) => {
               const floor = floors - index
               const top = ((floors - floor + 0.5) / floors) * 100
+              const zone = zones.find((item) => floor >= item.startFloor && floor <= item.endFloor)
               return (
-                <div className="floor-call" style={{ top: `${top}%` }} key={floor}>
-                  <span>{String(floor).padStart(2, '0')}</span>
+                <div
+                  className="floor-call"
+                  style={{ top: `${top}%` }}
+                  key={floor}
+                  title={`${zone?.name ?? 'Unassigned'} · ${occupancy[floor - 1] ?? 0} people`}
+                >
+                  <span className="floor-meta">
+                    <strong>{String(floor).padStart(2, '0')}</strong>
+                    <small>{occupancy[floor - 1] ?? 0}p</small>
+                  </span>
                   {!autoMode && (
                     <button
                       type="button"

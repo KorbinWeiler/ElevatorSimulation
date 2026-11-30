@@ -234,6 +234,16 @@ func TestCallCarRejectedInAutoMode(t *testing.T) {
 	}
 }
 
+func TestWeightedFloorSkipsUnoccupiedFloors(t *testing.T) {
+	s := &Simulation{NumFloors: 4, Occupancy: []int{0, 0, 0, 12}}
+
+	for index := 0; index < 20; index++ {
+		if floor := s.weightedFloor(nil); floor != 4 {
+			t.Fatalf("weighted floor = %d, want only occupied floor 4", floor)
+		}
+	}
+}
+
 func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
 	s := &Simulation{
 		Cars:         []*elevator.Elevator{{CurFloor: 1, State: models.Idle}},
