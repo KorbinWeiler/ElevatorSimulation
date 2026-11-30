@@ -293,11 +293,17 @@ func (s *Server) handleUpdateSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.sim.ConfigureSpeed(request.Speed)
-	select {
-	case s.speedChanges <- request.Speed:
-	default:
-		<-s.speedChanges
-		s.speedChanges <- request.Speed
+sendLoop:
+	for {
+		select {
+		case s.speedChanges <- request.Speed:
+			break sendLoop
+		default:
+			select {
+			case <-s.speedChanges:
+			default:
+			}
+		}
 	}
 	snapshot := s.sim.Snapshot()
 	s.broadcast("speed_updated", snapshot)
