@@ -35,6 +35,16 @@ function App() {
   const [pendingCalls, setPendingCalls] = useState([])
   const [running, setRunning] = useState(false)
   const [cars, setCars] = useState([])
+  const [metrics, setMetrics] = useState({
+    aggregate: {
+      completedTrips: 0,
+      averageWaitSeconds: 0,
+      averageTravelSeconds: 0,
+      throughputTripsPerMinute: 0,
+      peakThroughputTripsPerMinute: 0,
+    },
+    cars: [],
+  })
   const [apiError, setApiError] = useState('')
   const [shouldConnect, setShouldConnect] = useState(true)
   const [autoMode, setAutoMode] = useState(true)
@@ -147,7 +157,7 @@ function App() {
     }
   }
 
-  const callElevator = async (floor) => {
+  const callElevator = async (floor, direction) => {
     try {
       setApiError('')
       const response = await fetch('/api/call', {
@@ -155,14 +165,17 @@ function App() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ floor }),
+        body: JSON.stringify({ floor, direction }),
       })
 
       if (!response.ok) {
         throw new Error(`Failed to call elevator (${response.status})`)
       }
 
-      setPendingCalls((calls) => (calls.includes(floor) ? calls : [...calls, floor]))
+      setPendingCalls((calls) => {
+        const key = `${floor}-${direction}`
+        return calls.includes(key) ? calls : [...calls, key]
+      })
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to call elevator')
     }
@@ -221,6 +234,7 @@ function App() {
           setFloors(data.numFloors)
           setCarCount(data.cars.length)
           setCars(mapCarStates(data.cars))
+          if (data.metrics) setMetrics(data.metrics)
           setAutoMode(data.autoMode)
           setMinAutoCalls(data.minAutoCalls)
           setMaxAutoCalls(data.maxAutoCalls)
@@ -237,11 +251,14 @@ function App() {
 
         if (type === 'tick') {
           setCars(mapCarStates(data.cars))
+          if (data.metrics) setMetrics(data.metrics)
           return
         }
 
         if (type === 'car_arrived') {
-          setPendingCalls((calls) => calls.filter((floor) => floor !== data.floor))
+          setPendingCalls((calls) => calls.filter((call) =>
+            typeof call === 'number' ? call !== data.floor : !call.startsWith(`${data.floor}-`)
+          ))
         }
 
         if (type === 'auto_calls') {
@@ -479,6 +496,24 @@ function App() {
           </div>
         </header>
 
+        <section className="monitoring-strip" aria-label="Elevator monitoring">
+          <div className="aggregate-metrics">
+            <span><strong>{metrics.aggregate.completedTrips}</strong> trips</span>
+            <span><strong>{metrics.aggregate.averageWaitSeconds.toFixed(1)}s</strong> avg wait</span>
+            <span><strong>{metrics.aggregate.averageTravelSeconds.toFixed(1)}s</strong> avg travel</span>
+            <span><strong>{metrics.aggregate.throughputTripsPerMinute}</strong> trips/min</span>
+            <span><strong>{metrics.aggregate.peakThroughputTripsPerMinute}</strong> peak/min</span>
+          </div>
+          <div className="car-metrics">
+            {metrics.cars.map((car) => (
+              <span key={car.carId}>
+                E{car.carId}: <strong>{car.throughputTripsPerMinute}/min</strong>
+                {' · '}{car.averageWaitSeconds.toFixed(1)}s wait
+              </span>
+            ))}
+          </div>
+        </section>
+
         <div className="building" style={{ '--floors': floors, '--cars': carCount }}>
           <div className="floor-column" aria-label="Floor calls">
             {Array.from({ length: floors }, (_, index) => {
@@ -497,12 +532,24 @@ function App() {
                     <small>{occupancy[floor - 1] ?? 0}p</small>
                   </span>
                   {!autoMode && (
-                    <button
-                      type="button"
-                      className={pendingCalls.includes(floor) ? 'called' : ''}
-                      onClick={() => callElevator(floor)}
-                      aria-label={`Call elevator to floor ${floor}`}
-                    >{pendingCalls.includes(floor) ? '•' : '+'}</button>
+                    <div className="direction-buttons">
+                      {floor < floors && (
+                        <button
+                          type="button"
+                          className={pendingCalls.includes(`${floor}-up`) ? 'called' : ''}
+                          onClick={() => callElevator(floor, 'up')}
+                          aria-label={`Call elevator up from floor ${floor}`}
+                        >{pendingCalls.includes(`${floor}-up`) ? '•' : '▲'}</button>
+                      )}
+                      {floor > 1 && (
+                        <button
+                          type="button"
+                          className={pendingCalls.includes(`${floor}-down`) ? 'called' : ''}
+                          onClick={() => callElevator(floor, 'down')}
+                          aria-label={`Call elevator down from floor ${floor}`}
+                        >{pendingCalls.includes(`${floor}-down`) ? '•' : '▼'}</button>
+                      )}
+                    </div>
                   )}
                 </div>
               )

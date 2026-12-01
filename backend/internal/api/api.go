@@ -34,7 +34,8 @@ type configRequest struct {
 }
 
 type callRequest struct {
-	Floor int `json:"floor"`
+	Floor     int    `json:"floor"`
+	Direction string `json:"direction"`
 }
 
 type modeRequest struct {
@@ -57,8 +58,9 @@ type eventEnvelope struct {
 }
 
 type tickEvent struct {
-	Tick int                   `json:"tick"`
-	Cars []simulation.CarState `json:"cars"`
+	Tick    int                        `json:"tick"`
+	Cars    []simulation.CarState      `json:"cars"`
+	Metrics simulation.MetricsSnapshot `json:"metrics"`
 }
 
 var upgrader = websocket.Upgrader{
@@ -101,6 +103,7 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/config", server.handleUpdateConfig)
 	mux.HandleFunc("/api/call", server.handleCallElevator)
+	mux.HandleFunc("/api/metrics", server.handleMetrics)
 	mux.HandleFunc("/api/mode", server.handleUpdateMode)
 	mux.HandleFunc("/api/speed", server.handleUpdateSpeed)
 	mux.HandleFunc("/api/traffic", server.handleUpdateTraffic)
@@ -125,6 +128,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.sim.Snapshot().Metrics)
 }
 
 func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
@@ -235,8 +247,21 @@ func (s *Server) handleCallElevator(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "floor must be within configured numFloors", http.StatusBadRequest)
 		return
 	}
+	direction := strings.ToLower(strings.TrimSpace(request.Direction))
+	if direction == "" {
+		if request.Floor == snapshot.NumFloors {
+			direction = "down"
+		} else {
+			direction = "up"
+		}
+	}
+	if direction != "up" && direction != "down" {
+		s.sim.RecordRejectedCall("direction must be up or down", request)
+		http.Error(w, "direction must be up or down", http.StatusBadRequest)
+		return
+	}
 
-	if !s.sim.CallCar(request.Floor) {
+	if !s.sim.CallCarDirectional(request.Floor, direction) {
 		http.Error(w, "manual calls are disabled in auto mode", http.StatusConflict)
 		return
 	}
@@ -377,7 +402,7 @@ func (s *Server) tickLoop() {
 			arrivals := s.sim.AdvanceTick()
 			autoCalls := s.sim.GenerateAutoCalls()
 			snapshot := s.sim.Snapshot()
-			s.broadcast("tick", tickEvent{Tick: snapshot.Tick, Cars: snapshot.Cars})
+			s.broadcast("tick", tickEvent{Tick: snapshot.Tick, Cars: snapshot.Cars, Metrics: snapshot.Metrics})
 			if len(autoCalls) > 0 {
 				s.broadcast("auto_calls", map[string]interface{}{"floors": autoCalls, "tick": snapshot.Tick})
 			}

@@ -1,12 +1,124 @@
 package simulation
 
 import (
+	"path/filepath"
 	"testing"
 
 	"elevator-sim/internal/elevator"
 	"elevator-sim/internal/logger"
 	"elevator-sim/internal/models"
 )
+
+func TestCompletedTripMetrics(t *testing.T) {
+	metricsPath := filepath.Join(t.TempDir(), "metrics.jsonl")
+	s := NewSimWithMetrics(8, 1, metricsPath)
+	s.ConfigureAutoMode(false, 0, 0)
+	s.ConfigureTrafficMode("down_peak")
+
+	s.CallCar(2)
+	for i := 0; i < 20; i++ {
+		s.AdvanceTick()
+	}
+
+	snapshot := s.Snapshot()
+	metrics := snapshot.Metrics.Aggregate
+	if metrics.CompletedTrips != 1 {
+		t.Fatalf("completed trips = %d, want 1", metrics.CompletedTrips)
+	}
+	if metrics.AverageWaitSeconds <= 0 {
+		t.Fatalf("average wait = %v, want > 0", metrics.AverageWaitSeconds)
+	}
+	if metrics.AverageTravelSeconds <= 0 {
+		t.Fatalf("average travel = %v, want > 0", metrics.AverageTravelSeconds)
+	}
+
+	reloaded := NewSimWithMetrics(8, 1, metricsPath)
+	reloadedMetrics := reloaded.Snapshot().Metrics.Aggregate
+	if reloadedMetrics.CompletedTrips != 0 {
+		t.Fatalf("reloaded completed trips = %d, want a fresh session with 0", reloadedMetrics.CompletedTrips)
+	}
+}
+
+func TestAggregateWaitAndTravelAreAverageOfCarAverages(t *testing.T) {
+	s := NewSimWithMetrics(8, 2, "")
+	s.completedTrips = []completedTrip{
+		{CarID: 1, RequestTick: 0, PickupTick: 2, DropoffTick: 6},
+		{CarID: 1, RequestTick: 0, PickupTick: 4, DropoffTick: 12},
+		{CarID: 2, RequestTick: 0, PickupTick: 6, DropoffTick: 10},
+	}
+
+	snapshot := s.metricsSnapshot()
+	if snapshot.Cars[0].AverageWaitSeconds != 15 {
+		t.Fatalf("car 1 average wait = %v, want 15", snapshot.Cars[0].AverageWaitSeconds)
+	}
+	if snapshot.Cars[1].AverageWaitSeconds != 30 {
+		t.Fatalf("car 2 average wait = %v, want 30", snapshot.Cars[1].AverageWaitSeconds)
+	}
+	if snapshot.Aggregate.AverageWaitSeconds != 22.5 {
+		t.Fatalf("aggregate average wait = %v, want 22.5", snapshot.Aggregate.AverageWaitSeconds)
+	}
+	if snapshot.Cars[0].AverageTravelSeconds != 30 {
+		t.Fatalf("car 1 average travel = %v, want 30", snapshot.Cars[0].AverageTravelSeconds)
+	}
+	if snapshot.Cars[1].AverageTravelSeconds != 20 {
+		t.Fatalf("car 2 average travel = %v, want 20", snapshot.Cars[1].AverageTravelSeconds)
+	}
+	if snapshot.Aggregate.AverageTravelSeconds != 25 {
+		t.Fatalf("aggregate average travel = %v, want 25", snapshot.Aggregate.AverageTravelSeconds)
+	}
+}
+
+func TestMetricAveragesDivideSamplesInsteadOfSummingThem(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.completedTrips = []completedTrip{
+		{CarID: 1, RequestTick: 0, PickupTick: 3, DropoffTick: 7},
+		{CarID: 1, RequestTick: 10, PickupTick: 13, DropoffTick: 17},
+	}
+
+	snapshot := s.metricsSnapshot()
+	if snapshot.Cars[0].AverageWaitSeconds != 15 {
+		t.Fatalf("average wait = %v, want 15", snapshot.Cars[0].AverageWaitSeconds)
+	}
+	if snapshot.Cars[0].AverageTravelSeconds != 20 {
+		t.Fatalf("average travel = %v, want 20", snapshot.Cars[0].AverageTravelSeconds)
+	}
+}
+
+func TestConfigureBuildingResetsMetrics(t *testing.T) {
+	metricsPath := filepath.Join(t.TempDir(), "metrics.jsonl")
+	s := NewSimWithMetrics(8, 2, metricsPath)
+	s.completedTrips = []completedTrip{
+		{CarID: 1, RequestTick: 0, PickupTick: 2, DropoffTick: 6},
+	}
+	s.peakByCar[1] = 3
+
+	s.ConfigureBuilding(10, 3, nil, nil)
+
+	snapshot := s.Snapshot()
+	if snapshot.Metrics.Aggregate.CompletedTrips != 0 {
+		t.Fatalf("completed trips after reconfigure = %d, want 0", snapshot.Metrics.Aggregate.CompletedTrips)
+	}
+	if snapshot.Metrics.Aggregate.AverageWaitSeconds != 0 {
+		t.Fatalf("average wait after reconfigure = %v, want 0", snapshot.Metrics.Aggregate.AverageWaitSeconds)
+	}
+	if snapshot.Metrics.Aggregate.AverageTravelSeconds != 0 {
+		t.Fatalf("average travel after reconfigure = %v, want 0", snapshot.Metrics.Aggregate.AverageTravelSeconds)
+	}
+	if len(s.completedTrips) != 0 {
+		t.Fatalf("completed trip history after reconfigure = %d, want 0", len(s.completedTrips))
+	}
+}
+
+func TestNewSimulationDoesNotReloadPersistedMetrics(t *testing.T) {
+	metricsPath := filepath.Join(t.TempDir(), "metrics.jsonl")
+	s := NewSimWithMetrics(8, 1, metricsPath)
+	s.completeTrip(pendingTrip{CarID: 1, RequestTick: 0, PickupTick: 2}, 6)
+
+	reloaded := NewSimWithMetrics(8, 1, metricsPath)
+	if reloaded.Snapshot().Metrics.Aggregate.CompletedTrips != 0 {
+		t.Fatalf("reloaded metrics should start with a fresh session")
+	}
+}
 
 func TestUpdateWhenCarsEmpty(t *testing.T) {
 	s := &Simulation{
@@ -158,6 +270,46 @@ func TestCallCarWithNoCars(t *testing.T) {
 
 	if len(s.Cars) != 0 {
 		t.Fatalf("cars length = %d, want 0", len(s.Cars))
+	}
+}
+
+func TestDirectionalCallUsesMatchingCar(t *testing.T) {
+	s := &Simulation{
+		Cars: []*elevator.Elevator{
+			{CurFloor: 2, State: models.MovingDown},
+			{CurFloor: 3, State: models.MovingUp},
+		},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.CallCarDirectional(6, "up") {
+		t.Fatal("up call should find the elevator moving up")
+	}
+	if len(s.Cars[0].Queue) != 0 {
+		t.Fatal("down-moving elevator should not serve an up call")
+	}
+	if len(s.Cars[1].Queue) == 0 {
+		t.Fatal("up-moving elevator should be assigned")
+	}
+}
+
+func TestDirectionalDestinationIsInRequestedDirection(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.AutoMode = false
+	car := s.Cars[0]
+
+	upDestination := s.addRiderTrip(car, 3, "up")
+	if upDestination <= 3 {
+		t.Fatalf("up destination = %d, want floor above 3", upDestination)
+	}
+
+	car.Queue = nil
+	car.CurFloor = 7
+	downDestination := s.addRiderTrip(car, 6, "down")
+	if downDestination >= 6 {
+		t.Fatalf("down destination = %d, want floor below 6", downDestination)
 	}
 }
 

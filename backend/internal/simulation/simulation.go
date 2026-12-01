@@ -1,7 +1,9 @@
 package simulation
 
 import (
+	"encoding/json"
 	"math/rand"
+	"os"
 	"sync"
 	"time"
 
@@ -29,16 +31,17 @@ type Zone struct {
 }
 
 type Snapshot struct {
-	Tick         int        `json:"tick"`
-	NumFloors    int        `json:"numFloors"`
-	Cars         []CarState `json:"cars"`
-	AutoMode     bool       `json:"autoMode"`
-	MinAutoCalls int        `json:"minAutoCalls"`
-	MaxAutoCalls int        `json:"maxAutoCalls"`
-	Zones        []Zone     `json:"zones"`
-	Occupancy    []int      `json:"occupancy"`
-	Speed        float64    `json:"speed"`
-	TrafficMode  string     `json:"trafficMode"`
+	Tick         int             `json:"tick"`
+	NumFloors    int             `json:"numFloors"`
+	Cars         []CarState      `json:"cars"`
+	Metrics      MetricsSnapshot `json:"metrics"`
+	AutoMode     bool            `json:"autoMode"`
+	MinAutoCalls int             `json:"minAutoCalls"`
+	MaxAutoCalls int             `json:"maxAutoCalls"`
+	Zones        []Zone          `json:"zones"`
+	Occupancy    []int           `json:"occupancy"`
+	Speed        float64         `json:"speed"`
+	TrafficMode  string          `json:"trafficMode"`
 }
 
 type ArrivalEvent struct {
@@ -48,18 +51,58 @@ type ArrivalEvent struct {
 }
 
 type Simulation struct {
-	mu           sync.RWMutex
-	Cars         []*elevator.Elevator
-	NumFloors    int
-	Tick         int
-	Logger       *logger.Logger
-	AutoMode     bool
-	MinAutoCalls int
-	MaxAutoCalls int
-	Zones        []Zone
-	Occupancy    []int
-	Speed        float64
-	TrafficMode  string
+	mu             sync.RWMutex
+	Cars           []*elevator.Elevator
+	NumFloors      int
+	Tick           int
+	Logger         *logger.Logger
+	AutoMode       bool
+	MinAutoCalls   int
+	MaxAutoCalls   int
+	Zones          []Zone
+	Occupancy      []int
+	Speed          float64
+	TrafficMode    string
+	metricsPath    string
+	pendingTrips   []pendingTrip
+	completedTrips []completedTrip
+	peakByCar      map[int]int
+}
+
+type pendingTrip struct {
+	CarID       int
+	PickupFloor int
+	DropFloor   int
+	RequestTick int
+	PickupTick  int
+	Boarded     bool
+}
+
+type completedTrip struct {
+	CarID       int `json:"carId"`
+	PickupFloor int `json:"pickupFloor"`
+	DropFloor   int `json:"dropFloor"`
+	RequestTick int `json:"requestTick"`
+	PickupTick  int `json:"pickupTick"`
+	DropoffTick int `json:"dropoffTick"`
+}
+
+type MetricSummary struct {
+	CompletedTrips               int     `json:"completedTrips"`
+	AverageWaitSeconds           float64 `json:"averageWaitSeconds"`
+	AverageTravelSeconds         float64 `json:"averageTravelSeconds"`
+	ThroughputTripsPerMinute     int     `json:"throughputTripsPerMinute"`
+	PeakThroughputTripsPerMinute int     `json:"peakThroughputTripsPerMinute"`
+}
+
+type CarMetrics struct {
+	CarID int `json:"carId"`
+	MetricSummary
+}
+
+type MetricsSnapshot struct {
+	Aggregate MetricSummary `json:"aggregate"`
+	Cars      []CarMetrics  `json:"cars"`
 }
 
 func TicksToSeconds(curTicks int) int {
@@ -67,6 +110,10 @@ func TicksToSeconds(curTicks int) int {
 }
 
 func NewSim(floors int, cars int) *Simulation {
+	return NewSimWithMetrics(floors, cars, "elevator-metrics.jsonl")
+}
+
+func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 	eventLogger, err := logger.New("elevator-events.jsonl")
 	if err != nil {
 		eventLogger = &logger.Logger{}
@@ -78,6 +125,8 @@ func NewSim(floors int, cars int) *Simulation {
 		MaxAutoCalls: 3,
 		Speed:        1,
 		TrafficMode:  "random",
+		metricsPath:  metricsPath,
+		peakByCar:    make(map[int]int),
 	}
 	s.Configure(floors, cars)
 	return s
@@ -129,9 +178,18 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	reconfiguring := len(s.Cars) > 0
 	s.NumFloors = floors
 	s.Tick = 0
 	s.Cars = s.makeCars(cars)
+	s.pendingTrips = nil
+	if reconfiguring {
+		s.completedTrips = nil
+		s.peakByCar = make(map[int]int)
+		if s.metricsPath != "" {
+			_ = os.WriteFile(s.metricsPath, nil, 0o644)
+		}
+	}
 	s.Zones = append([]Zone(nil), zones...)
 	s.Occupancy = append([]int(nil), occupancy...)
 	s.Logger.Record(s.Tick, "configuration_changed", map[string]interface{}{
@@ -175,6 +233,30 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 			})
 			s.Logger.Record(s.Tick+1, "car_arrived", arrivals[len(arrivals)-1])
 		}
+
+		if car.State == models.DoorsOpening {
+			carID := carID(s.Cars, car)
+			eventTick := s.Tick + 1
+
+			for i := range s.pendingTrips {
+				trip := &s.pendingTrips[i]
+				if trip.CarID == carID && trip.Boarded && trip.DropFloor == car.CurFloor {
+					s.completeTrip(*trip, eventTick)
+					s.pendingTrips = append(s.pendingTrips[:i], s.pendingTrips[i+1:]...)
+					break
+				}
+			}
+			for i := range s.pendingTrips {
+				trip := &s.pendingTrips[i]
+				if trip.CarID != carID {
+					continue
+				}
+				if trip.PickupTick < 0 && trip.PickupFloor == car.CurFloor {
+					trip.PickupTick = eventTick
+					trip.Boarded = true
+				}
+			}
+		}
 	}
 	s.Tick += 1
 	return arrivals
@@ -185,6 +267,14 @@ func (s *Simulation) update() {
 }
 
 func (s *Simulation) CallCar(newFloor int) bool {
+	direction := "up"
+	if s.NumFloors > 0 && newFloor == s.NumFloors {
+		direction = "down"
+	}
+	return s.CallCarDirectional(newFloor, direction)
+}
+
+func (s *Simulation) CallCarDirectional(newFloor int, direction string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -213,6 +303,9 @@ func (s *Simulation) CallCar(newFloor int) bool {
 		if car == nil {
 			continue
 		}
+		if !carCanServeDirection(car, newFloor, direction) {
+			continue
+		}
 		weight := car.GetWeight(newFloor)
 		if bestCar == nil || weight < bestWeight {
 			bestCar = car
@@ -223,7 +316,8 @@ func (s *Simulation) CallCar(newFloor int) bool {
 		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "no eligible car"})
 		return false
 	}
-	destination := s.addRiderTrip(bestCar, newFloor)
+	destination := s.addRiderTrip(bestCar, newFloor, direction)
+	s.trackTrip(bestCar, newFloor, destination)
 	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
 		"floor":       newFloor,
 		"destination": destination,
@@ -324,8 +418,12 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 
 	var bestCar *elevator.Elevator
 	bestWeight := 0
+	direction := s.directionForAutoCall(newFloor)
 	for _, car := range s.Cars {
 		if car == nil {
+			continue
+		}
+		if !carCanServeDirection(car, newFloor, direction) {
 			continue
 		}
 		weight := car.GetWeight(newFloor)
@@ -337,7 +435,8 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 	if bestCar == nil {
 		return false
 	}
-	destination := s.addRiderTrip(bestCar, newFloor)
+	destination := s.addRiderTrip(bestCar, newFloor, direction)
+	s.trackTrip(bestCar, newFloor, destination)
 	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
 		"floor":       newFloor,
 		"destination": destination,
@@ -347,12 +446,18 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 	return true
 }
 
-func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int) int {
+func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int, directions ...string) int {
 	if s.NumFloors < 2 {
 		return pickupFloor
 	}
 
-	destination := s.trafficDestinationFloor(pickupFloor)
+	direction := "up"
+	if len(directions) > 0 {
+		direction = directions[0]
+	} else if pickupFloor == s.NumFloors {
+		direction = "down"
+	}
+	destination := s.directionalDestinationFloor(pickupFloor, direction)
 	if destination == 0 {
 		return pickupFloor
 	}
@@ -410,6 +515,45 @@ func (s *Simulation) effectiveTrafficMode() string {
 		return "lunch"
 	default:
 		return "down_peak"
+	}
+}
+
+func (s *Simulation) directionForAutoCall(pickupFloor int) string {
+	mode := s.effectiveTrafficMode()
+	if mode == "up_peak" {
+		return "up"
+	}
+	if mode == "down_peak" {
+		return "down"
+	}
+	if pickupFloor == 1 {
+		return "up"
+	}
+	if pickupFloor == s.NumFloors {
+		return "down"
+	}
+	if rand.Intn(2) == 0 {
+		return "up"
+	}
+	return "down"
+}
+
+func carCanServeDirection(car *elevator.Elevator, pickupFloor int, direction string) bool {
+	if car == nil {
+		return false
+	}
+	if car.CurFloor == pickupFloor {
+		return true
+	}
+	switch car.State {
+	case models.Idle:
+		return true
+	case models.MovingUp:
+		return direction == "up" && car.CurFloor < pickupFloor
+	case models.MovingDown:
+		return direction == "down" && car.CurFloor > pickupFloor
+	default:
+		return false
 	}
 }
 
@@ -492,6 +636,24 @@ func (s *Simulation) trafficDestinationFloor(pickupFloor int) int {
 	return s.weightedFloor(excluded)
 }
 
+func (s *Simulation) directionalDestinationFloor(pickupFloor int, direction string) int {
+	eligible := make(map[int]bool)
+	if direction == "down" {
+		for floor := 1; floor < pickupFloor; floor++ {
+			eligible[floor] = true
+		}
+	} else {
+		for floor := pickupFloor + 1; floor <= s.NumFloors; floor++ {
+			eligible[floor] = true
+		}
+	}
+	if len(eligible) == 0 {
+		return 0
+	}
+	excluded := map[int]bool{pickupFloor: true}
+	return s.weightedFloorExcluding(excluded, eligible)
+}
+
 func (s *Simulation) weightedFloor(excluded map[int]bool) int {
 	eligible := make([]int, 0, s.NumFloors)
 	totalWeight := 0
@@ -552,6 +714,7 @@ func (s *Simulation) Snapshot() Snapshot {
 		Tick:         s.Tick,
 		NumFloors:    s.NumFloors,
 		Cars:         cars,
+		Metrics:      s.metricsSnapshot(),
 		AutoMode:     s.AutoMode,
 		MinAutoCalls: s.MinAutoCalls,
 		MaxAutoCalls: s.MaxAutoCalls,
@@ -569,6 +732,154 @@ func carID(cars []*elevator.Elevator, target *elevator.Elevator) int {
 		}
 	}
 	return 0
+}
+
+func (s *Simulation) trackTrip(car *elevator.Elevator, pickupFloor int, dropFloor int) {
+	s.pendingTrips = append(s.pendingTrips, pendingTrip{
+		CarID:       carID(s.Cars, car),
+		PickupFloor: pickupFloor,
+		DropFloor:   dropFloor,
+		RequestTick: s.Tick,
+		PickupTick:  -1,
+	})
+}
+
+func (s *Simulation) completeTrip(trip pendingTrip, dropoffTick int) {
+	completed := completedTrip{
+		CarID:       trip.CarID,
+		PickupFloor: trip.PickupFloor,
+		DropFloor:   trip.DropFloor,
+		RequestTick: trip.RequestTick,
+		PickupTick:  trip.PickupTick,
+		DropoffTick: dropoffTick,
+	}
+	s.completedTrips = append(s.completedTrips, completed)
+	perCarCount := make(map[int]int)
+	retained := make([]completedTrip, 0, len(s.completedTrips))
+	for i := len(s.completedTrips) - 1; i >= 0; i-- {
+		trip := s.completedTrips[i]
+		perCarCount[trip.CarID]++
+		if perCarCount[trip.CarID] <= 100 {
+			retained = append([]completedTrip{trip}, retained...)
+		}
+	}
+	s.completedTrips = retained
+	s.updatePeakThroughputs()
+
+	if s.metricsPath == "" {
+		return
+	}
+	file, err := os.OpenFile(s.metricsPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_ = json.NewEncoder(file).Encode(completed)
+}
+
+func (s *Simulation) loadMetrics() {
+	if s.metricsPath == "" {
+		return
+	}
+	file, err := os.Open(s.metricsPath)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	for {
+		var trip completedTrip
+		if err := decoder.Decode(&trip); err != nil {
+			break
+		}
+		s.completedTrips = append(s.completedTrips, trip)
+	}
+	s.updatePeakThroughputs()
+}
+
+func (s *Simulation) rollingThroughput(carID int, tick int) int {
+	count := 0
+	start := tick - 11
+	for _, trip := range s.completedTrips {
+		if carID == 0 || trip.CarID == carID {
+			if trip.DropoffTick >= start && trip.DropoffTick <= tick {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func (s *Simulation) updatePeakThroughputs() {
+	if s.peakByCar == nil {
+		s.peakByCar = make(map[int]int)
+	}
+	for _, trip := range s.completedTrips {
+		s.peakByCar[trip.CarID] = max(s.peakByCar[trip.CarID], s.rollingThroughput(trip.CarID, trip.DropoffTick))
+		s.peakByCar[0] = max(s.peakByCar[0], s.rollingThroughput(0, trip.DropoffTick))
+	}
+}
+
+func (s *Simulation) metricSummary(carID int) MetricSummary {
+	waitTicks := 0
+	travelTicks := 0
+	count := 0
+	for _, trip := range s.completedTrips {
+		if carID != 0 && trip.CarID != carID {
+			continue
+		}
+		waitTicks += trip.PickupTick - trip.RequestTick
+		travelTicks += trip.DropoffTick - trip.PickupTick
+		count++
+	}
+
+	summary := MetricSummary{
+		CompletedTrips:               count,
+		ThroughputTripsPerMinute:     s.rollingThroughput(carID, s.Tick),
+		PeakThroughputTripsPerMinute: s.peakByCar[carID],
+	}
+	if count > 0 {
+		summary.AverageWaitSeconds = float64(waitTicks*5) / float64(count)
+		summary.AverageTravelSeconds = float64(travelTicks*5) / float64(count)
+	}
+	return summary
+}
+
+func (s *Simulation) metricsSnapshot() MetricsSnapshot {
+	cars := make([]CarMetrics, 0, len(s.Cars))
+	for i := range s.Cars {
+		carID := i + 1
+		cars = append(cars, CarMetrics{
+			CarID:         carID,
+			MetricSummary: s.metricSummary(carID),
+		})
+	}
+
+	aggregate := s.metricSummary(0)
+	waitSum := 0.0
+	travelSum := 0.0
+	carsWithTrips := 0
+	for i := range cars {
+		if cars[i].CompletedTrips == 0 {
+			continue
+		}
+		waitSum += cars[i].AverageWaitSeconds
+		travelSum += cars[i].AverageTravelSeconds
+		carsWithTrips++
+	}
+	if carsWithTrips > 0 {
+		aggregate.AverageWaitSeconds = waitSum / float64(carsWithTrips)
+		aggregate.AverageTravelSeconds = travelSum / float64(carsWithTrips)
+	} else {
+		aggregate.AverageWaitSeconds = 0
+		aggregate.AverageTravelSeconds = 0
+	}
+
+	return MetricsSnapshot{
+		Aggregate: aggregate,
+		Cars:      cars,
+	}
 }
 
 func elevatorStateName(state models.ElevatorState) string {

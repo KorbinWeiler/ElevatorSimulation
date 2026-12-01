@@ -313,6 +313,8 @@
   min-width: 0;
   min-height: 0;
   display: grid;
+  grid-template-rows: 82px 58px 1fr;
+  padding: 22px 28px 20px;
   grid-template-rows: 82px 1fr;
   padding: 22px clamp(18px, 1.5vw, 32px) 20px;
 }
@@ -334,6 +336,39 @@
 .metrics { display: flex; gap: 8px; }
 .metrics span { padding: 8px 10px; border: 1px solid #d7dbd1; border-radius: 7px; color: #777c70; font-size: 10px; }
 .metrics strong { color: #171916; }
+
+.monitoring-strip {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.aggregate-metrics,
+.car-metrics {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aggregate-metrics span,
+.car-metrics span {
+  flex: 0 0 auto;
+  padding: 7px 8px;
+  border: 1px solid #d7dbd1;
+  border-radius: 7px;
+  background: rgba(250,251,247,.75);
+  color: #777c70;
+  font-size: 9px;
+}
+
+.aggregate-metrics strong,
+.car-metrics strong { color: #171916; }
+
+.car-metrics { overflow-x: auto; }
 
 .building {
   position: relative;
@@ -365,7 +400,7 @@
   height: 26px;
   transform: translateY(-50%);
   display: grid;
-  grid-template-columns: 1fr 24px;
+  grid-template-columns: 1fr 34px;
   align-items: center;
   padding-left: 8px;
   color: #858a7e;
@@ -388,6 +423,20 @@
   cursor: pointer;
 }
 .floor-call button.called { border-color: #69c96f; background: #69c96f; color: white; }
+
+.direction-buttons {
+  display: flex;
+  gap: 2px;
+  justify-self: end;
+  margin-right: 2px;
+}
+
+.direction-buttons button {
+  width: 16px;
+  height: 16px;
+  line-height: 12px;
+  font-size: 7px;
+}
 
 .shaft-grid {
   min-width: 0;
@@ -482,7 +531,7 @@
   .control-panel { padding-top: 20px; }
   .control-panel h1 { font-size: 34px; }
   .config-form { gap: 7px; padding: 10px 0; }
-  .visualization { grid-template-rows: 64px 1fr; padding-top: 15px; }
+  .visualization { grid-template-rows: 64px 54px 1fr; padding-top: 15px; }
 }
 
 @media (min-width: 1600px) {
