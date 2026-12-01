@@ -8,6 +8,44 @@ const DEFAULT_OCCUPANCY = Array.from({ length: DEFAULT_FLOORS }, () => 10)
 const DEFAULT_ZONES = [{ name: 'All floors', startFloor: 1, endFloor: DEFAULT_FLOORS }]
 const toPrettyJson = (value) => JSON.stringify(value, null, 2)
 
+const normalizeZonesForFloors = (zones, floorCount) => {
+  if (!Array.isArray(zones) || zones.length === 0) {
+    return [{ name: 'All floors', startFloor: 1, endFloor: floorCount }]
+  }
+
+  const normalized = []
+  let nextStart = 1
+  const orderedZones = [...zones].sort((left, right) =>
+    (Number(left.startFloor) || 1) - (Number(right.startFloor) || 1))
+
+  for (const zone of orderedZones) {
+    if (nextStart > floorCount) break
+    const sourceStart = clamp(Number(zone.startFloor) || 1, 1, floorCount)
+    const sourceEnd = clamp(Number(zone.endFloor) || sourceStart, 1, floorCount)
+    const startFloor = Math.max(nextStart, sourceStart)
+    const endFloor = Math.max(startFloor, sourceEnd)
+    if (startFloor > floorCount || endFloor < startFloor) continue
+
+    const clampedEnd = Math.min(floorCount, endFloor)
+    normalized.push({
+      name: String(zone.name || `Zone ${normalized.length + 1}`),
+      startFloor,
+      endFloor: clampedEnd,
+    })
+    nextStart = clampedEnd + 1
+  }
+
+  if (normalized.length === 0) {
+    return [{ name: 'All floors', startFloor: 1, endFloor: floorCount }]
+  }
+
+  if (normalized[0].startFloor > 1) {
+    normalized.unshift({ name: 'Zone 1', startFloor: 1, endFloor: normalized[0].startFloor - 1 })
+  }
+  normalized[normalized.length - 1].endFloor = floorCount
+  return normalized
+}
+
 const createScenarioDraft = (name, numFloors = DEFAULT_FLOORS, numCars = DEFAULT_CARS, zones = DEFAULT_ZONES, occupancy = DEFAULT_OCCUPANCY) => ({
   name,
   numFloors,
@@ -57,8 +95,6 @@ function App() {
   const [apiError, setApiError] = useState('')
   const [shouldConnect, setShouldConnect] = useState(true)
   const [autoMode, setAutoMode] = useState(true)
-  const [minAutoCalls, setMinAutoCalls] = useState(1)
-  const [maxAutoCalls, setMaxAutoCalls] = useState(3)
   const [zones, setZones] = useState(DEFAULT_ZONES)
   const [occupancy, setOccupancy] = useState(DEFAULT_OCCUPANCY)
   const [draftFloors, setDraftFloors] = useState(DEFAULT_FLOORS)
@@ -111,14 +147,7 @@ function App() {
     }
   }
 
-  const updateMode = async (nextAutoMode, nextMinCalls = minAutoCalls, nextMaxCalls = maxAutoCalls) => {
-    if (nextMinCalls > nextMaxCalls) {
-      setApiError('Minimum auto calls must be less than or equal to maximum auto calls')
-      return
-    }
-
-    const minCalls = nextMinCalls
-    const maxCalls = nextMaxCalls
+  const updateMode = async (nextAutoMode) => {
     try {
       setApiError('')
       const response = await fetch('/api/mode', {
@@ -126,8 +155,8 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           autoMode: nextAutoMode,
-          minAutoCalls: minCalls,
-          maxAutoCalls: maxCalls,
+          minAutoCalls: 0,
+          maxAutoCalls: 0,
         }),
       })
       if (!response.ok) {
@@ -135,28 +164,15 @@ function App() {
       }
       const snapshot = await response.json()
       setAutoMode(snapshot.autoMode)
-      setMinAutoCalls(snapshot.minAutoCalls)
-      setMaxAutoCalls(snapshot.maxAutoCalls)
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to update mode')
     }
   }
 
-  const applyAutoCallRange = async () => {
-    const nextMin = Math.max(0, Number(minAutoCalls) || 0)
-    const nextMax = Math.max(0, Number(maxAutoCalls) || 0)
-    setMinAutoCalls(nextMin)
-    setMaxAutoCalls(nextMax)
-    if (nextMin > nextMax) {
-      setApiError('Minimum auto calls must be less than or equal to maximum auto calls')
-      return
-    }
-    await updateMode(true, nextMin, nextMax)
-  }
 
   const applyConfiguration = async (event) => {
     event.preventDefault()
-    const nextFloors = clamp(Number(event.currentTarget.elements.floors.value) || DEFAULT_FLOORS, 2, 20)
+    const nextFloors = Math.max(2, Number(event.currentTarget.elements.floors.value) || DEFAULT_FLOORS)
     const nextCars = clamp(Number(event.currentTarget.elements.cars.value) || 3, 1, 8)
 
     try {
@@ -216,7 +232,7 @@ function App() {
   }
 
   const resizeFloorConfig = (nextFloors) => {
-    const floorCount = clamp(Number(nextFloors) || DEFAULT_FLOORS, 2, 20)
+    const floorCount = Math.max(2, Number(nextFloors) || DEFAULT_FLOORS)
     setDraftFloors(floorCount)
     setOccupancy((current) => Array.from({ length: floorCount }, (_, index) => current[index] ?? 10))
     setZones((current) => current.map((zone, index) => ({
@@ -269,14 +285,29 @@ function App() {
 
     try {
       const payloadScenarios = comparisonScenarios.map((scenario) => {
-        const parsedZones = JSON.parse(scenario.zonesText)
-        const parsedOccupancy = JSON.parse(scenario.occupancyText)
-        if (!Array.isArray(parsedZones) || !Array.isArray(parsedOccupancy)) {
-          throw new Error('Zones and occupancy must be JSON arrays')
+        const numFloors = Math.max(2, Number(scenario.numFloors) || DEFAULT_FLOORS)
+        let parsedZones
+        let parsedOccupancy
+        try {
+          parsedZones = JSON.parse(scenario.zonesText)
+        } catch {
+          throw new Error(`Scenario "${scenario.name}" has invalid zones JSON`)
+        }
+        try {
+          parsedOccupancy = JSON.parse(scenario.occupancyText)
+        } catch {
+          throw new Error(`Scenario "${scenario.name}" has invalid occupancy JSON`)
+        }
+        parsedZones = normalizeZonesForFloors(parsedZones, numFloors)
+        if (!Array.isArray(parsedOccupancy) || parsedOccupancy.length !== numFloors) {
+          parsedOccupancy = Array.from({ length: numFloors }, (_, index) => {
+            const existing = Array.isArray(parsedOccupancy) ? parsedOccupancy[index] : undefined
+            return existing === undefined ? 10 : Math.max(0, Number(existing) || 0)
+          })
         }
         return {
           name: scenario.name,
-          numFloors: clamp(Number(scenario.numFloors) || DEFAULT_FLOORS, 2, 20),
+          numFloors,
           numCars: clamp(Number(scenario.numCars) || DEFAULT_CARS, 1, 8),
           zones: parsedZones,
           occupancy: parsedOccupancy,
@@ -294,7 +325,8 @@ function App() {
         }),
       })
       if (!response.ok) {
-        throw new Error(`Failed to compare configurations (${response.status})`)
+        const message = await response.text()
+        throw new Error(message || `Failed to compare configurations (${response.status})`)
       }
 
       const result = await response.json()
@@ -337,6 +369,9 @@ function App() {
     socket.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data)
+        if (!payload || typeof payload !== 'object' || typeof payload.type !== 'string') {
+          throw new Error('Invalid WebSocket envelope')
+        }
         const { type, data } = payload
 
         if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated' || type === 'speed_updated' || type === 'traffic_updated') {
@@ -345,8 +380,6 @@ function App() {
           setCars(mapCarStates(data.cars))
           if (data.metrics) setMetrics(data.metrics)
           setAutoMode(data.autoMode)
-          setMinAutoCalls(data.minAutoCalls)
-          setMaxAutoCalls(data.maxAutoCalls)
           setZones(data.zones)
           setOccupancy(data.occupancy)
           setDraftFloors(data.numFloors)
@@ -419,7 +452,6 @@ function App() {
               name="floors"
               type="number"
               min="2"
-              max="20"
               value={draftFloors}
               onChange={(event) => resizeFloorConfig(event.target.value)}
             />
@@ -503,33 +535,6 @@ function App() {
             <span className="toggle-track" aria-hidden="true"><span /></span>
           </label>
 
-          {autoMode && (
-            <div className="call-range">
-              <label>
-                <span>Minimum calls</span>
-                <input
-                  type="number"
-                  min="0"
-                  max={floors}
-                  value={minAutoCalls}
-                  onChange={(event) => setMinAutoCalls(Number(event.target.value))}
-                  onBlur={applyAutoCallRange}
-                />
-              </label>
-              <label>
-                <span>Maximum calls</span>
-                <input
-                  type="number"
-                  min="0"
-                  max={floors}
-                  value={maxAutoCalls}
-                  onChange={(event) => setMaxAutoCalls(Number(event.target.value))}
-                  onBlur={applyAutoCallRange}
-                />
-              </label>
-              <button type="button" onClick={applyAutoCallRange}>Apply call range</button>
-            </div>
-          )}
         </div>
 
         <div className="traffic-controls">
@@ -607,7 +612,6 @@ function App() {
                   <input
                     type="number"
                     min="2"
-                    max="20"
                     value={scenario.numFloors}
                     onChange={(event) => updateComparisonScenario(index, 'numFloors', event.target.value)}
                   />

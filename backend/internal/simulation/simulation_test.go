@@ -203,6 +203,92 @@ func TestAutoCallDemandThrottlesAtWaitLimit(t *testing.T) {
 	}
 }
 
+func TestDailyTrafficIncludesLowDemandWindows(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.TrafficMode = "daily"
+
+	s.Tick = 120
+	if mode := s.effectiveTrafficMode(); mode != "low" {
+		t.Fatalf("daily mode at tick 120 = %q, want low", mode)
+	}
+	s.Tick = 0
+	if mode := s.effectiveTrafficMode(); mode != "up_peak" {
+		t.Fatalf("daily mode at tick 0 = %q, want up_peak", mode)
+	}
+	s.Tick = 240
+	if mode := s.effectiveTrafficMode(); mode != "lunch" {
+		t.Fatalf("daily mode at tick 240 = %q, want lunch", mode)
+	}
+	s.Tick = 480
+	if mode := s.effectiveTrafficMode(); mode != "down_peak" {
+		t.Fatalf("daily mode at tick 480 = %q, want down_peak", mode)
+	}
+}
+
+func TestPeakTrafficBurstsDoNotDropToZero(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.TrafficMode = "up_peak"
+	s.Tick = 24
+
+	for i := 0; i < 20; i++ {
+		if count := s.burstyCallCount(1); count < 1 {
+			t.Fatal("up_peak call count dropped to zero")
+		}
+	}
+}
+
+func TestRandomTrafficCanVaryCallCount(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.TrafficMode = "random"
+
+	observed := make(map[int]bool)
+	for i := 0; i < 40; i++ {
+		s.Tick = i * 24
+		s.demandWindow = -1
+		observed[s.burstyCallCount(3)] = true
+	}
+	if len(observed) < 2 {
+		t.Fatal("random traffic did not vary call counts")
+	}
+}
+
+func TestRandomTrafficCanExceedFourCalls(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.TrafficMode = "random"
+
+	foundBurst := false
+	for i := 0; i < 100; i++ {
+		s.Tick = i * 24
+		s.demandWindow = -1
+		if s.burstyCallCount(3) > 4 {
+			foundBurst = true
+			break
+		}
+	}
+	if !foundBurst {
+		t.Fatal("random traffic did not produce a call burst above 4")
+	}
+}
+
+func TestWaitLoadAllowsHigherRandomBursts(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.Tick = 100
+	s.waitingCalls = make([]waitingCall, 6)
+	for i := range s.waitingCalls {
+		s.waitingCalls[i].AssignedTick = 95
+	}
+	if s.waitLoadIsAtLimit() {
+		t.Fatal("3 cars should allow up to 12 waiting assignments")
+	}
+	s.waitingCalls = make([]waitingCall, 12)
+	for i := range s.waitingCalls {
+		s.waitingCalls[i].AssignedTick = 95
+	}
+	if !s.waitLoadIsAtLimit() {
+		t.Fatal("12 waiting assignments should reach the wait-load limit")
+	}
+}
+
 func TestConfigureBuildingResetsMetrics(t *testing.T) {
 	metricsPath := filepath.Join(t.TempDir(), "metrics.jsonl")
 	s := NewSimWithMetrics(8, 2, metricsPath)
@@ -507,12 +593,16 @@ func TestDailyTrafficCycleChangesEveryTenMinutes(t *testing.T) {
 		t.Fatalf("tick 0 mode = %s, want up_peak", s.effectiveTrafficMode())
 	}
 	s.Tick = 120
-	if s.effectiveTrafficMode() != "lunch" {
-		t.Fatalf("tick 120 mode = %s, want lunch", s.effectiveTrafficMode())
+	if s.effectiveTrafficMode() != "low" {
+		t.Fatalf("tick 120 mode = %s, want low", s.effectiveTrafficMode())
 	}
 	s.Tick = 240
+	if s.effectiveTrafficMode() != "lunch" {
+		t.Fatalf("tick 240 mode = %s, want lunch", s.effectiveTrafficMode())
+	}
+	s.Tick = 480
 	if s.effectiveTrafficMode() != "down_peak" {
-		t.Fatalf("tick 240 mode = %s, want down_peak", s.effectiveTrafficMode())
+		t.Fatalf("tick 480 mode = %s, want down_peak", s.effectiveTrafficMode())
 	}
 }
 
@@ -742,7 +832,7 @@ func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
 	}
 
 	calls := s.GenerateAutoCalls()
-	if len(calls) != 2 {
-		t.Fatalf("generated calls = %d, want 2", len(calls))
+	if len(calls) < 1 || len(calls) > 2 {
+		t.Fatalf("generated calls = %d, want 1 or 2 due to burst jitter", len(calls))
 	}
 }

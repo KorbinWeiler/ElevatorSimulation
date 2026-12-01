@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -208,6 +209,59 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func normalizeComparisonZones(zones []simulation.Zone, floors int) []simulation.Zone {
+	if len(zones) == 0 {
+		return []simulation.Zone{{Name: "All floors", StartFloor: 1, EndFloor: floors}}
+	}
+
+	sortedZones := append([]simulation.Zone(nil), zones...)
+	sort.Slice(sortedZones, func(i int, j int) bool {
+		return sortedZones[i].StartFloor < sortedZones[j].StartFloor
+	})
+
+	normalized := make([]simulation.Zone, 0, len(sortedZones)+1)
+	nextStart := 1
+	for _, zone := range sortedZones {
+		if nextStart > floors {
+			break
+		}
+		startFloor := zone.StartFloor
+		if startFloor < nextStart {
+			startFloor = nextStart
+		}
+		if startFloor > floors {
+			break
+		}
+		endFloor := zone.EndFloor
+		if endFloor < startFloor {
+			endFloor = startFloor
+		}
+		if endFloor > floors {
+			endFloor = floors
+		}
+		if startFloor > endFloor {
+			continue
+		}
+		name := strings.TrimSpace(zone.Name)
+		if name == "" {
+			name = fmt.Sprintf("Zone %d", len(normalized)+1)
+		}
+		normalized = append(normalized, simulation.Zone{
+			Name:       name,
+			StartFloor: startFloor,
+			EndFloor:   endFloor,
+		})
+		nextStart = endFloor + 1
+	}
+
+	if len(normalized) == 0 {
+		return []simulation.Zone{{Name: "All floors", StartFloor: 1, EndFloor: floors}}
+	}
+	normalized[0].StartFloor = 1
+	normalized[len(normalized)-1].EndFloor = floors
+	return normalized
 }
 
 func validateZones(zones []simulation.Zone, floors int) error {
@@ -432,6 +486,15 @@ func (s *Server) handleCompareConfigurations(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "numFloors must be >= 2 and numCars must be >= 1 for every scenario", http.StatusBadRequest)
 			return
 		}
+		scenario.Zones = normalizeComparisonZones(scenario.Zones, scenario.NumFloors)
+		normalizedOccupancy := make([]int, scenario.NumFloors)
+		for floorIndex := 0; floorIndex < scenario.NumFloors; floorIndex++ {
+			normalizedOccupancy[floorIndex] = 10
+			if floorIndex < len(scenario.Occupancy) {
+				normalizedOccupancy[floorIndex] = scenario.Occupancy[floorIndex]
+			}
+		}
+		scenario.Occupancy = normalizedOccupancy
 		if len(scenario.Occupancy) != scenario.NumFloors {
 			http.Error(w, "occupancy must contain one non-negative value per floor for every scenario", http.StatusBadRequest)
 			return

@@ -71,6 +71,8 @@ type Simulation struct {
 	totalCompletedTrips map[int]int
 	peakByCar           map[int]int
 	nextTripID          int
+	demandWindow        int
+	demandFactor        float64
 }
 
 type waitingCall struct {
@@ -150,6 +152,7 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 		metricsPath:         metricsPath,
 		peakByCar:           make(map[int]int),
 		totalCompletedTrips: make(map[int]int),
+		demandFactor:        1,
 	}
 	s.Configure(floors, cars)
 	return s
@@ -428,6 +431,8 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.TrafficMode = mode
+	s.demandWindow = -1
+	s.demandFactor = 1
 	s.Logger.Record(s.Tick, "traffic_mode_changed", map[string]interface{}{
 		"trafficMode": mode,
 	})
@@ -435,7 +440,7 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 
 func (s *Simulation) waitLoadIsAtLimit() bool {
 	const maxWaitTicks = 60
-	const waitingCallsPerCar = 2
+	const waitingCallsPerCar = 4
 
 	if len(s.waitingCalls) >= len(s.Cars)*waitingCallsPerCar {
 		return true
@@ -452,7 +457,7 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.AutoMode || s.NumFloors < 1 || s.MinAutoCalls == 0 && s.MaxAutoCalls == 0 {
+	if !s.AutoMode || s.NumFloors < 1 {
 		return nil
 	}
 	if s.Tick%5 != 0 {
@@ -462,18 +467,8 @@ func (s *Simulation) GenerateAutoCalls() []int {
 		return nil
 	}
 
-	maxCalls := s.MaxAutoCalls
-	if maxCalls > s.NumFloors {
-		maxCalls = s.NumFloors
-	}
-	minCalls := s.MinAutoCalls
-	if minCalls > maxCalls {
-		minCalls = maxCalls
-	}
-	callCount := minCalls
-	if maxCalls > minCalls {
-		callCount += rand.Intn(maxCalls - minCalls + 1)
-	}
+	callCount := s.trafficBaseCallCount()
+	callCount = s.burstyCallCount(callCount)
 
 	called := make([]int, 0, callCount)
 	excluded := make(map[int]bool, callCount)
@@ -620,14 +615,63 @@ func (s *Simulation) effectiveTrafficMode() string {
 	if s.TrafficMode != "daily" {
 		return s.TrafficMode
 	}
-	switch (s.Tick / 120) % 3 {
+	switch (s.Tick / 120) % 6 {
 	case 0:
 		return "up_peak"
 	case 1:
+		return "low"
+	case 2:
 		return "lunch"
-	default:
+	case 3:
+		return "low"
+	case 4:
 		return "down_peak"
+	default:
+		return "low"
 	}
+}
+
+func (s *Simulation) trafficBaseCallCount() int {
+	mode := s.effectiveTrafficMode()
+	switch mode {
+	case "low":
+		return 1
+	case "random":
+		return 3
+	case "up_peak", "lunch", "down_peak":
+		return 5
+	default:
+		return 3
+	}
+}
+
+func (s *Simulation) burstyCallCount(baseCount int) int {
+	if baseCount <= 0 {
+		return 0
+	}
+
+	window := s.Tick / 24
+	if window != s.demandWindow {
+		s.demandWindow = window
+		mode := s.effectiveTrafficMode()
+		switch mode {
+		case "low":
+			s.demandFactor = 0.25 + float64(rand.Intn(26))/100
+		case "up_peak", "lunch", "down_peak":
+			s.demandFactor = 1.25 + float64(rand.Intn(126))/100
+		case "random":
+			s.demandFactor = 1.00 + float64(rand.Intn(151))/100
+		default:
+			s.demandFactor = 1.25 + float64(rand.Intn(126))/100
+		}
+	}
+
+	scaled := int(float64(baseCount) * s.demandFactor)
+	mode := s.effectiveTrafficMode()
+	if scaled < 1 && mode != "low" {
+		scaled = 1
+	}
+	return scaled
 }
 
 func (s *Simulation) directionForAutoCall(pickupFloor int) string {
@@ -1076,7 +1120,7 @@ func (s *Simulation) loadMetrics() {
 
 func (s *Simulation) rollingThroughput(carID int, tick int) int {
 	count := 0
-	start := tick - 11
+	start := tick - 12
 	for _, trip := range s.completedTrips {
 		if carID == 0 || trip.CarID == carID {
 			if trip.DropoffTick >= start && trip.DropoffTick <= tick {
