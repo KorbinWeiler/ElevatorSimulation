@@ -41,6 +41,7 @@ func TestCompletedTripMetrics(t *testing.T) {
 
 func TestAggregateWaitAndTravelAreAverageOfCarAverages(t *testing.T) {
 	s := NewSimWithMetrics(8, 2, "")
+	s.Tick = 12
 	s.completedTrips = []completedTrip{
 		{CarID: 1, RequestTick: 0, PickupTick: 2, DropoffTick: 6},
 		{CarID: 1, RequestTick: 0, PickupTick: 4, DropoffTick: 12},
@@ -70,6 +71,7 @@ func TestAggregateWaitAndTravelAreAverageOfCarAverages(t *testing.T) {
 
 func TestMetricAveragesDivideSamplesInsteadOfSummingThem(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
+	s.Tick = 17
 	s.completedTrips = []completedTrip{
 		{CarID: 1, RequestTick: 0, PickupTick: 3, DropoffTick: 7},
 		{CarID: 1, RequestTick: 10, PickupTick: 13, DropoffTick: 17},
@@ -86,6 +88,7 @@ func TestMetricAveragesDivideSamplesInsteadOfSummingThem(t *testing.T) {
 
 func TestMetricSummaryIgnoresInvalidAndNegativeTripSamples(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
+	s.Tick = 30
 	s.completedTrips = []completedTrip{
 		{CarID: 1, RequestTick: 10, PickupTick: 12, DropoffTick: 16},
 		{CarID: 1, RequestTick: 20, PickupTick: 18, DropoffTick: 30},
@@ -105,6 +108,7 @@ func TestMetricSummaryIgnoresInvalidAndNegativeTripSamples(t *testing.T) {
 
 func TestMetricWindowKeepsLatest100TripsPerCar(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
+	s.Tick = 103
 	for i := 0; i < 101; i++ {
 		s.completeTrip(pendingTrip{
 			CarID:       1,
@@ -116,6 +120,33 @@ func TestMetricWindowKeepsLatest100TripsPerCar(t *testing.T) {
 	snapshot := s.metricsSnapshot()
 	if snapshot.Cars[0].CompletedTrips != 100 {
 		t.Fatalf("completedTrips = %d, want latest 100-trip window", snapshot.Cars[0].CompletedTrips)
+	}
+}
+
+func TestMetricSummaryUsesTenMinuteWindowAndPercentiles(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.Tick = 200
+	s.completedTrips = []completedTrip{
+		{CarID: 1, RequestTick: 60, PickupTick: 62, DropoffTick: 70},
+		{CarID: 1, RequestTick: 80, PickupTick: 82, DropoffTick: 100},
+		{CarID: 1, RequestTick: 180, PickupTick: 182, DropoffTick: 190},
+	}
+
+	snapshot := s.metricsSnapshot()
+	if snapshot.Cars[0].CompletedTrips != 2 {
+		t.Fatalf("completed trips in 10-minute window = %d, want 2", snapshot.Cars[0].CompletedTrips)
+	}
+	if snapshot.Cars[0].AverageWaitSeconds != 10 {
+		t.Fatalf("average wait = %v, want 10", snapshot.Cars[0].AverageWaitSeconds)
+	}
+	if snapshot.Cars[0].MedianWaitSeconds != 10 {
+		t.Fatalf("median wait = %v, want 10", snapshot.Cars[0].MedianWaitSeconds)
+	}
+	if snapshot.Cars[0].P95WaitSeconds != 10 {
+		t.Fatalf("P95 wait = %v, want 10", snapshot.Cars[0].P95WaitSeconds)
+	}
+	if snapshot.Cars[0].MedianTravelSeconds != 65 {
+		t.Fatalf("median travel = %v, want 65", snapshot.Cars[0].MedianTravelSeconds)
 	}
 }
 
@@ -132,6 +163,26 @@ func TestAutoCallsRemainUncappedByPendingTrips(t *testing.T) {
 	calls := s.GenerateAutoCalls()
 	if len(calls) < 1 {
 		t.Fatal("GenerateAutoCalls returned no calls; pending trips must not cap throughput")
+	}
+}
+
+func TestAutoCallDemandThrottlesAtWaitLimit(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.ConfigureAutoMode(true, 1, 3)
+	s.Tick = 100
+	s.waitingCalls = []waitingCall{
+		{CarID: 1, AssignedTick: 40},
+	}
+
+	if calls := s.GenerateAutoCalls(); len(calls) != 0 {
+		t.Fatalf("generated calls = %d, want 0 while wait exceeds limit", len(calls))
+	}
+
+	s.waitingCalls = []waitingCall{
+		{CarID: 1, AssignedTick: 90},
+	}
+	if calls := s.GenerateAutoCalls(); len(calls) < 1 {
+		t.Fatal("GenerateAutoCalls should resume when waiting calls are below the limit")
 	}
 }
 

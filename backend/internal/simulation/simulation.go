@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math/rand"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -107,6 +108,10 @@ type MetricSummary struct {
 	CompletedTrips               int     `json:"completedTrips"`
 	AverageWaitSeconds           float64 `json:"averageWaitSeconds"`
 	AverageTravelSeconds         float64 `json:"averageTravelSeconds"`
+	MedianWaitSeconds            float64 `json:"medianWaitSeconds"`
+	P95WaitSeconds               float64 `json:"p95WaitSeconds"`
+	MedianTravelSeconds          float64 `json:"medianTravelSeconds"`
+	P95TravelSeconds             float64 `json:"p95TravelSeconds"`
 	ThroughputTripsPerMinute     int     `json:"throughputTripsPerMinute"`
 	PeakThroughputTripsPerMinute int     `json:"peakThroughputTripsPerMinute"`
 }
@@ -425,6 +430,21 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 	})
 }
 
+func (s *Simulation) waitLoadIsAtLimit() bool {
+	const maxWaitTicks = 60
+	const waitingCallsPerCar = 2
+
+	if len(s.waitingCalls) >= len(s.Cars)*waitingCallsPerCar {
+		return true
+	}
+	for _, call := range s.waitingCalls {
+		if s.Tick-call.AssignedTick >= maxWaitTicks {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Simulation) GenerateAutoCalls() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -433,6 +453,9 @@ func (s *Simulation) GenerateAutoCalls() []int {
 		return nil
 	}
 	if s.Tick%5 != 0 {
+		return nil
+	}
+	if s.waitLoadIsAtLimit() {
 		return nil
 	}
 
@@ -1070,15 +1093,25 @@ func (s *Simulation) metricSummary(carID int) MetricSummary {
 	waitTicks := 0
 	travelTicks := 0
 	count := 0
+	waitSamples := make([]int, 0)
+	travelSamples := make([]int, 0)
+	windowStart := s.Tick - 120
 	for _, trip := range s.completedTrips {
 		if carID != 0 && trip.CarID != carID {
+			continue
+		}
+		if trip.DropoffTick < windowStart || trip.DropoffTick > s.Tick {
 			continue
 		}
 		if trip.PickupTick < trip.RequestTick || trip.DropoffTick < trip.PickupTick {
 			continue
 		}
-		waitTicks += trip.PickupTick - trip.RequestTick
-		travelTicks += trip.DropoffTick - trip.PickupTick
+		waitSample := trip.PickupTick - trip.RequestTick
+		travelSample := trip.DropoffTick - trip.PickupTick
+		waitTicks += waitSample
+		travelTicks += travelSample
+		waitSamples = append(waitSamples, waitSample)
+		travelSamples = append(travelSamples, travelSample)
 		count++
 	}
 
@@ -1090,8 +1123,39 @@ func (s *Simulation) metricSummary(carID int) MetricSummary {
 	if count > 0 {
 		summary.AverageWaitSeconds = float64(waitTicks*5) / float64(count)
 		summary.AverageTravelSeconds = float64(travelTicks*5) / float64(count)
+		summary.MedianWaitSeconds = medianSeconds(waitSamples)
+		summary.P95WaitSeconds = percentileSeconds(waitSamples, 95)
+		summary.MedianTravelSeconds = medianSeconds(travelSamples)
+		summary.P95TravelSeconds = percentileSeconds(travelSamples, 95)
 	}
 	return summary
+}
+
+func medianSeconds(samples []int) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	sort.Ints(samples)
+	middle := len(samples) / 2
+	if len(samples)%2 == 1 {
+		return float64(samples[middle] * 5)
+	}
+	return float64(samples[middle-1]+samples[middle]) * 2.5
+}
+
+func percentileSeconds(samples []int, percentile int) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	sort.Ints(samples)
+	index := (percentile*len(samples)+99)/100 - 1
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(samples) {
+		index = len(samples) - 1
+	}
+	return float64(samples[index] * 5)
 }
 
 func (s *Simulation) metricsSnapshot() MetricsSnapshot {
