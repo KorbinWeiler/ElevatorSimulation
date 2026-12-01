@@ -118,8 +118,25 @@ func TestMetricWindowKeepsLatest100TripsPerCar(t *testing.T) {
 	}
 
 	snapshot := s.metricsSnapshot()
-	if snapshot.Cars[0].CompletedTrips != 100 {
-		t.Fatalf("completedTrips = %d, want latest 100-trip window", snapshot.Cars[0].CompletedTrips)
+	if snapshot.Cars[0].CompletedTrips != 101 {
+		t.Fatalf("completedTrips = %d, want monotonic all-time 101-trip count", snapshot.Cars[0].CompletedTrips)
+	}
+}
+
+func TestCompletedTripCountNeverDecreases(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.Tick = 10
+	s.completeTrip(pendingTrip{CarID: 1, RequestTick: 0, PickupTick: 2}, 5)
+	firstCount := s.metricsSnapshot().Cars[0].CompletedTrips
+
+	s.Tick = 200
+	secondCount := s.metricsSnapshot().Cars[0].CompletedTrips
+
+	if secondCount != firstCount {
+		t.Fatalf("completed trip count decreased from %d to %d", firstCount, secondCount)
+	}
+	if secondCount != 1 {
+		t.Fatalf("completed trip count = %d, want 1", secondCount)
 	}
 }
 
@@ -133,8 +150,8 @@ func TestMetricSummaryUsesTenMinuteWindowAndPercentiles(t *testing.T) {
 	}
 
 	snapshot := s.metricsSnapshot()
-	if snapshot.Cars[0].CompletedTrips != 2 {
-		t.Fatalf("completed trips in 10-minute window = %d, want 2", snapshot.Cars[0].CompletedTrips)
+	if snapshot.Cars[0].CompletedTrips != 3 {
+		t.Fatalf("completed trips = %d, want monotonic all-time 3-trip count", snapshot.Cars[0].CompletedTrips)
 	}
 	if snapshot.Cars[0].AverageWaitSeconds != 10 {
 		t.Fatalf("average wait = %v, want 10", snapshot.Cars[0].AverageWaitSeconds)

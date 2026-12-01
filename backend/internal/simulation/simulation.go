@@ -52,24 +52,25 @@ type ArrivalEvent struct {
 }
 
 type Simulation struct {
-	mu             sync.RWMutex
-	Cars           []*elevator.Elevator
-	NumFloors      int
-	Tick           int
-	Logger         *logger.Logger
-	AutoMode       bool
-	MinAutoCalls   int
-	MaxAutoCalls   int
-	Zones          []Zone
-	Occupancy      []int
-	Speed          float64
-	TrafficMode    string
-	metricsPath    string
-	pendingTrips   []pendingTrip
-	waitingCalls   []waitingCall
-	completedTrips []completedTrip
-	peakByCar      map[int]int
-	nextTripID     int
+	mu                  sync.RWMutex
+	Cars                []*elevator.Elevator
+	NumFloors           int
+	Tick                int
+	Logger              *logger.Logger
+	AutoMode            bool
+	MinAutoCalls        int
+	MaxAutoCalls        int
+	Zones               []Zone
+	Occupancy           []int
+	Speed               float64
+	TrafficMode         string
+	metricsPath         string
+	pendingTrips        []pendingTrip
+	waitingCalls        []waitingCall
+	completedTrips      []completedTrip
+	totalCompletedTrips map[int]int
+	peakByCar           map[int]int
+	nextTripID          int
 }
 
 type waitingCall struct {
@@ -140,14 +141,15 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 		eventLogger = &logger.Logger{}
 	}
 	s := &Simulation{
-		Logger:       eventLogger,
-		AutoMode:     true,
-		MinAutoCalls: 1,
-		MaxAutoCalls: 3,
-		Speed:        1,
-		TrafficMode:  "random",
-		metricsPath:  metricsPath,
-		peakByCar:    make(map[int]int),
+		Logger:              eventLogger,
+		AutoMode:            true,
+		MinAutoCalls:        1,
+		MaxAutoCalls:        3,
+		Speed:               1,
+		TrafficMode:         "random",
+		metricsPath:         metricsPath,
+		peakByCar:           make(map[int]int),
+		totalCompletedTrips: make(map[int]int),
 	}
 	s.Configure(floors, cars)
 	return s
@@ -223,6 +225,7 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.nextTripID = 0
 	if reconfiguring {
 		s.completedTrips = nil
+		s.totalCompletedTrips = make(map[int]int)
 		s.peakByCar = make(map[int]int)
 		if s.metricsPath != "" {
 			_ = os.WriteFile(s.metricsPath, nil, 0o644)
@@ -1022,6 +1025,11 @@ func (s *Simulation) completeTrip(trip pendingTrip, dropoffTick int) {
 		TripID:      trip.TripID,
 	}
 	s.completedTrips = append(s.completedTrips, completed)
+	if s.totalCompletedTrips == nil {
+		s.totalCompletedTrips = make(map[int]int)
+	}
+	s.totalCompletedTrips[trip.CarID]++
+	s.totalCompletedTrips[0]++
 	perCarCount := make(map[int]int)
 	retained := make([]completedTrip, 0, len(s.completedTrips))
 	for i := len(s.completedTrips) - 1; i >= 0; i-- {
@@ -1116,7 +1124,7 @@ func (s *Simulation) metricSummary(carID int) MetricSummary {
 	}
 
 	summary := MetricSummary{
-		CompletedTrips:               count,
+		CompletedTrips:               s.allTimeCompletedTrips(carID),
 		ThroughputTripsPerMinute:     s.rollingThroughput(carID, s.Tick),
 		PeakThroughputTripsPerMinute: s.peakByCar[carID],
 	}
@@ -1156,6 +1164,21 @@ func percentileSeconds(samples []int, percentile int) float64 {
 		index = len(samples) - 1
 	}
 	return float64(samples[index] * 5)
+}
+
+func (s *Simulation) allTimeCompletedTrips(carID int) int {
+	if s.totalCompletedTrips != nil && s.totalCompletedTrips[carID] > 0 {
+		return s.totalCompletedTrips[carID]
+	}
+	count := 0
+	for _, trip := range s.completedTrips {
+		if carID == 0 || trip.CarID == carID {
+			if trip.PickupTick >= trip.RequestTick && trip.DropoffTick >= trip.PickupTick {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func (s *Simulation) metricsSnapshot() MetricsSnapshot {
