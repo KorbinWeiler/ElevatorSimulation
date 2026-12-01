@@ -6,6 +6,15 @@ const DEFAULT_FLOORS = 8
 const DEFAULT_CARS = 3
 const DEFAULT_OCCUPANCY = Array.from({ length: DEFAULT_FLOORS }, () => 10)
 const DEFAULT_ZONES = [{ name: 'All floors', startFloor: 1, endFloor: DEFAULT_FLOORS }]
+const toPrettyJson = (value) => JSON.stringify(value, null, 2)
+
+const createScenarioDraft = (name, numFloors = DEFAULT_FLOORS, numCars = DEFAULT_CARS, zones = DEFAULT_ZONES, occupancy = DEFAULT_OCCUPANCY) => ({
+  name,
+  numFloors,
+  numCars,
+  zonesText: toPrettyJson(zones),
+  occupancyText: toPrettyJson(occupancy),
+})
 
 const stateToDirection = (state) => {
   if (state === 3) return 'up'
@@ -56,6 +65,14 @@ function App() {
   const [zoneCount, setZoneCount] = useState(2)
   const [speed, setSpeed] = useState(1)
   const [trafficMode, setTrafficMode] = useState('random')
+  const [comparisonTargetTrips, setComparisonTargetTrips] = useState(30)
+  const [comparisonScenarios, setComparisonScenarios] = useState([
+    createScenarioDraft('Scenario A'),
+    createScenarioDraft('Scenario B', DEFAULT_FLOORS, clamp(DEFAULT_CARS + 1, 1, 8)),
+  ])
+  const [comparisonResults, setComparisonResults] = useState([])
+  const [comparisonModalOpen, setComparisonModalOpen] = useState(false)
+  const [comparing, setComparing] = useState(false)
   const socketRef = useRef(null)
 
   const updateTrafficMode = async (nextMode) => {
@@ -95,8 +112,13 @@ function App() {
   }
 
   const updateMode = async (nextAutoMode, nextMinCalls = minAutoCalls, nextMaxCalls = maxAutoCalls) => {
-    const minCalls = Math.min(nextMinCalls, nextMaxCalls)
-    const maxCalls = Math.max(nextMinCalls, nextMaxCalls)
+    if (nextMinCalls > nextMaxCalls) {
+      setApiError('Minimum auto calls must be less than or equal to maximum auto calls')
+      return
+    }
+
+    const minCalls = nextMinCalls
+    const maxCalls = nextMaxCalls
     try {
       setApiError('')
       const response = await fetch('/api/mode', {
@@ -118,6 +140,18 @@ function App() {
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to update mode')
     }
+  }
+
+  const applyAutoCallRange = async () => {
+    const nextMin = Math.max(0, Number(minAutoCalls) || 0)
+    const nextMax = Math.max(0, Number(maxAutoCalls) || 0)
+    setMinAutoCalls(nextMin)
+    setMaxAutoCalls(nextMax)
+    if (nextMin > nextMax) {
+      setApiError('Minimum auto calls must be less than or equal to maximum auto calls')
+      return
+    }
+    await updateMode(true, nextMin, nextMax)
   }
 
   const applyConfiguration = async (event) => {
@@ -210,6 +244,81 @@ function App() {
     setZones((current) => current.map((zone, zoneIndex) =>
       zoneIndex === index ? { ...zone, [field]: value } : zone))
   }
+
+  const updateComparisonScenario = (index, field, value) => {
+    setComparisonScenarios((current) => current.map((scenario, scenarioIndex) =>
+      scenarioIndex === index ? { ...scenario, [field]: value } : scenario))
+  }
+
+  const addComparisonScenario = () => {
+    setComparisonScenarios((current) => [
+      ...current,
+      createScenarioDraft(`Scenario ${String.fromCharCode(65 + current.length)}`, draftFloors, carCount, zones, occupancy),
+    ])
+  }
+
+  const removeComparisonScenario = (index) => {
+    setComparisonScenarios((current) => current.filter((_, scenarioIndex) => scenarioIndex !== index))
+  }
+
+  const runComparison = async () => {
+    if (comparisonScenarios.length < 2) {
+      setApiError('Add at least two comparison scenarios')
+      return
+    }
+
+    try {
+      const payloadScenarios = comparisonScenarios.map((scenario) => {
+        const parsedZones = JSON.parse(scenario.zonesText)
+        const parsedOccupancy = JSON.parse(scenario.occupancyText)
+        if (!Array.isArray(parsedZones) || !Array.isArray(parsedOccupancy)) {
+          throw new Error('Zones and occupancy must be JSON arrays')
+        }
+        return {
+          name: scenario.name,
+          numFloors: clamp(Number(scenario.numFloors) || DEFAULT_FLOORS, 2, 20),
+          numCars: clamp(Number(scenario.numCars) || DEFAULT_CARS, 1, 8),
+          zones: parsedZones,
+          occupancy: parsedOccupancy,
+        }
+      })
+
+      setApiError('')
+      setComparing(true)
+      const response = await fetch('/api/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          completedTripsTarget: Math.max(1, Number(comparisonTargetTrips) || 30),
+          scenarios: payloadScenarios,
+        }),
+      })
+      if (!response.ok) {
+        throw new Error(`Failed to compare configurations (${response.status})`)
+      }
+
+      const result = await response.json()
+      setComparisonResults(result.scenarios ?? [])
+      setComparisonModalOpen(true)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to compare configurations')
+    } finally {
+      setComparing(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!comparisonModalOpen) return undefined
+
+    const handleEsc = (event) => {
+      if (event.key === 'Escape') {
+        setComparisonModalOpen(false)
+      }
+    }
+
+    window.addEventListener('keydown', handleEsc)
+    return () => window.removeEventListener('keydown', handleEsc)
+  }, [comparisonModalOpen])
 
   useEffect(() => {
     if (!shouldConnect) {
@@ -399,35 +508,26 @@ function App() {
               <label>
                 <span>Minimum calls</span>
                 <input
-                  type="range"
+                  type="number"
                   min="0"
-                  max="8"
+                  max={floors}
                   value={minAutoCalls}
-                  onChange={(event) => {
-                    const value = Number(event.target.value)
-                    const nextMin = Math.min(value, maxAutoCalls)
-                    setMinAutoCalls(nextMin)
-                    updateMode(true, nextMin, maxAutoCalls)
-                  }}
+                  onChange={(event) => setMinAutoCalls(Number(event.target.value))}
+                  onBlur={applyAutoCallRange}
                 />
-                <strong>{minAutoCalls}</strong>
               </label>
               <label>
                 <span>Maximum calls</span>
                 <input
-                  type="range"
+                  type="number"
                   min="0"
                   max={floors}
                   value={maxAutoCalls}
-                  onChange={(event) => {
-                    const value = Number(event.target.value)
-                    const nextMax = Math.max(value, minAutoCalls)
-                    setMaxAutoCalls(nextMax)
-                    updateMode(true, minAutoCalls, nextMax)
-                  }}
+                  onChange={(event) => setMaxAutoCalls(Number(event.target.value))}
+                  onBlur={applyAutoCallRange}
                 />
-                <strong>{maxAutoCalls}</strong>
               </label>
+              <button type="button" onClick={applyAutoCallRange}>Apply call range</button>
             </div>
           )}
         </div>
@@ -464,6 +564,84 @@ function App() {
             ))}
           </div>
         </div>
+
+        <section className="compare-controls">
+          <div className="compare-header">
+            <strong>Configuration compare</strong>
+            <button type="button" onClick={addComparisonScenario}>Add scenario</button>
+          </div>
+          <label>
+            <span>Run until completed trips</span>
+            <input
+              type="number"
+              min="1"
+              value={comparisonTargetTrips}
+              onChange={(event) => setComparisonTargetTrips(Math.max(1, Number(event.target.value) || 1))}
+            />
+          </label>
+
+          <div className="compare-scenarios">
+            {comparisonScenarios.map((scenario, index) => (
+              <details key={index} open className="compare-scenario">
+                <summary>{scenario.name || `Scenario ${index + 1}`}</summary>
+                <label>
+                  <span>Name</span>
+                  <input
+                    type="text"
+                    value={scenario.name}
+                    onChange={(event) => updateComparisonScenario(index, 'name', event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Cars</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="8"
+                    value={scenario.numCars}
+                    onChange={(event) => updateComparisonScenario(index, 'numCars', event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Floors</span>
+                  <input
+                    type="number"
+                    min="2"
+                    max="20"
+                    value={scenario.numFloors}
+                    onChange={(event) => updateComparisonScenario(index, 'numFloors', event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Zones JSON</span>
+                  <textarea
+                    value={scenario.zonesText}
+                    onChange={(event) => updateComparisonScenario(index, 'zonesText', event.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Occupancy JSON</span>
+                  <textarea
+                    value={scenario.occupancyText}
+                    onChange={(event) => updateComparisonScenario(index, 'occupancyText', event.target.value)}
+                  />
+                </label>
+                {comparisonScenarios.length > 2 && (
+                  <button type="button" onClick={() => removeComparisonScenario(index)}>Remove</button>
+                )}
+              </details>
+            ))}
+          </div>
+
+          <button type="button" className="apply-button" onClick={runComparison} disabled={comparing}>
+            {comparing ? 'Comparing…' : 'Run comparison'}
+          </button>
+          {comparisonResults.length > 0 && (
+            <button type="button" className="run-button" onClick={() => setComparisonModalOpen(true)}>
+              View last comparison
+            </button>
+          )}
+        </section>
 
         <div className="status-card">
           <div>
@@ -513,6 +691,50 @@ function App() {
             ))}
           </div>
         </section>
+
+        {comparisonModalOpen && comparisonResults.length > 0 && (
+          <div
+            className="comparison-modal-backdrop"
+            onClick={() => setComparisonModalOpen(false)}
+            aria-hidden="true"
+          >
+            <section
+              className="comparison-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Comparison results"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <header className="comparison-modal-header">
+                <h3>Comparison results</h3>
+                <button type="button" onClick={() => setComparisonModalOpen(false)} aria-label="Close comparison results">
+                  Close
+                </button>
+              </header>
+              <div className="comparison-results">
+                {comparisonResults.map((scenario) => (
+                  <article key={scenario.name} className="comparison-card">
+                    <h3>{scenario.name}</h3>
+                    <p>{scenario.numCars} cars · {scenario.numFloors} floors · {scenario.simulatedSeconds}s simulated</p>
+                    <div className="comparison-metrics">
+                      <span><strong>{scenario.metrics.aggregate.averageWaitSeconds.toFixed(1)}s</strong> avg wait</span>
+                      <span><strong>{scenario.metrics.aggregate.averageTravelSeconds.toFixed(1)}s</strong> avg travel</span>
+                      <span><strong>{scenario.metrics.aggregate.throughputTripsPerMinute}</strong> trips/min</span>
+                      <span><strong>{scenario.metrics.aggregate.peakThroughputTripsPerMinute}</strong> peak/min</span>
+                    </div>
+                    <div className="comparison-cars">
+                      {scenario.metrics.cars.map((car) => (
+                        <span key={car.carId}>
+                          E{car.carId}: {car.averageWaitSeconds.toFixed(1)}s wait · {car.averageTravelSeconds.toFixed(1)}s travel
+                        </span>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
 
         <div className="building" style={{ '--floors': floors, '--cars': carCount }}>
           <div className="floor-column" aria-label="Floor calls">

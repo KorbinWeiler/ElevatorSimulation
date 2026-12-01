@@ -11,6 +11,8 @@ Run the backend from [backend/main.go](backend/main.go). It starts an HTTP serve
 - `GET /api/log` returns the backend event log, including each event's simulation tick and `simulationTime` formatted as `HH:MM:SS`.
 - Events are also appended as JSON Lines to `elevator-events.jsonl` in the backend working directory.
 - `GET /api/metrics` returns aggregate and per-car monitoring metrics.
+- `POST /api/compare` runs a configuration comparison until each scenario reaches a completed-trip target.
+  - JSON body: `{ "completedTripsTarget": 30, "scenarios": [{ "name": "A", "numFloors": 8, "numCars": 3, "zones": [...], "occupancy": [...] }, { "name": "B", ... }] }`
 - Metric averages and history reset when the simulation layout/configuration changes.
 - `GET /ws` opens a WebSocket stream for live simulation events.
   - `snapshot`: full state when connecting

@@ -52,6 +52,35 @@ type trafficRequest struct {
 	TrafficMode string `json:"trafficMode"`
 }
 
+type compareScenarioRequest struct {
+	Name      string            `json:"name"`
+	NumFloors int               `json:"numFloors"`
+	NumCars   int               `json:"numCars"`
+	Zones     []simulation.Zone `json:"zones"`
+	Occupancy []int             `json:"occupancy"`
+}
+
+type compareRequest struct {
+	CompletedTripsTarget int                      `json:"completedTripsTarget"`
+	Scenarios            []compareScenarioRequest `json:"scenarios"`
+}
+
+type compareScenarioResult struct {
+	Name             string                     `json:"name"`
+	NumFloors        int                        `json:"numFloors"`
+	NumCars          int                        `json:"numCars"`
+	Zones            []simulation.Zone          `json:"zones"`
+	Occupancy        []int                      `json:"occupancy"`
+	TicksRun         int                        `json:"ticksRun"`
+	SimulatedSeconds int                        `json:"simulatedSeconds"`
+	Metrics          simulation.MetricsSnapshot `json:"metrics"`
+}
+
+type compareResponse struct {
+	CompletedTripsTarget int                     `json:"completedTripsTarget"`
+	Scenarios            []compareScenarioResult `json:"scenarios"`
+}
+
 type eventEnvelope struct {
 	Type string      `json:"type"`
 	Data interface{} `json:"data"`
@@ -107,6 +136,7 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux.HandleFunc("/api/mode", server.handleUpdateMode)
 	mux.HandleFunc("/api/speed", server.handleUpdateSpeed)
 	mux.HandleFunc("/api/traffic", server.handleUpdateTraffic)
+	mux.HandleFunc("/api/compare", server.handleCompareConfigurations)
 	mux.HandleFunc("/api/log", server.handleGetLog)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
@@ -262,7 +292,7 @@ func (s *Server) handleCallElevator(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.sim.CallCarDirectional(request.Floor, direction) {
-		http.Error(w, "manual calls are disabled in auto mode", http.StatusConflict)
+		http.Error(w, "call could not be queued for current mode or direction", http.StatusConflict)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -374,6 +404,88 @@ func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sim.Events())
+}
+
+func (s *Server) handleCompareConfigurations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request compareRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+	if request.CompletedTripsTarget < 1 {
+		http.Error(w, "completedTripsTarget must be >= 1", http.StatusBadRequest)
+		return
+	}
+	if len(request.Scenarios) < 2 {
+		http.Error(w, "at least two scenarios are required", http.StatusBadRequest)
+		return
+	}
+
+	results := make([]compareScenarioResult, 0, len(request.Scenarios))
+	for index, scenario := range request.Scenarios {
+		if scenario.NumFloors < 2 || scenario.NumCars < 1 {
+			http.Error(w, "numFloors must be >= 2 and numCars must be >= 1 for every scenario", http.StatusBadRequest)
+			return
+		}
+		if len(scenario.Occupancy) != scenario.NumFloors {
+			http.Error(w, "occupancy must contain one non-negative value per floor for every scenario", http.StatusBadRequest)
+			return
+		}
+		for _, occupancy := range scenario.Occupancy {
+			if occupancy < 0 {
+				http.Error(w, "occupancy values must be non-negative", http.StatusBadRequest)
+				return
+			}
+		}
+		if err := validateZones(scenario.Zones, scenario.NumFloors); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		sim := simulation.NewTransientSim(scenario.NumFloors, scenario.NumCars)
+		sim.ConfigureBuilding(scenario.NumFloors, scenario.NumCars, scenario.Zones, scenario.Occupancy)
+		sim.ConfigureAutoMode(true, 1, 3)
+
+		maxTicks := request.CompletedTripsTarget * 400
+		if maxTicks < 800 {
+			maxTicks = 800
+		}
+		for tick := 0; tick < maxTicks; tick++ {
+			sim.AdvanceTick()
+			sim.GenerateAutoCalls()
+			if sim.Snapshot().Metrics.Aggregate.CompletedTrips >= request.CompletedTripsTarget {
+				break
+			}
+		}
+
+		snapshot := sim.Snapshot()
+		name := strings.TrimSpace(scenario.Name)
+		if name == "" {
+			name = fmt.Sprintf("Scenario %d", index+1)
+		}
+		results = append(results, compareScenarioResult{
+			Name:             name,
+			NumFloors:        scenario.NumFloors,
+			NumCars:          scenario.NumCars,
+			Zones:            append([]simulation.Zone(nil), scenario.Zones...),
+			Occupancy:        append([]int(nil), scenario.Occupancy...),
+			TicksRun:         snapshot.Tick,
+			SimulatedSeconds: simulation.TicksToSeconds(snapshot.Tick),
+			Metrics:          snapshot.Metrics,
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(compareResponse{
+		CompletedTripsTarget: request.CompletedTripsTarget,
+		Scenarios:            results,
+	})
 }
 
 func (s *Server) readPump(conn *websocket.Conn) {

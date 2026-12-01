@@ -132,6 +132,21 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 	return s
 }
 
+func NewTransientSim(floors int, cars int) *Simulation {
+	s := &Simulation{
+		Logger:       &logger.Logger{},
+		AutoMode:     true,
+		MinAutoCalls: 1,
+		MaxAutoCalls: 3,
+		Speed:        1,
+		TrafficMode:  "random",
+		metricsPath:  "",
+		peakByCar:    make(map[int]int),
+	}
+	s.Configure(floors, cars)
+	return s
+}
+
 func (s *Simulation) makeCars(cars int) []*elevator.Elevator {
 	carList := make([]*elevator.Elevator, 0, cars)
 	for i := 0; i < cars; i++ {

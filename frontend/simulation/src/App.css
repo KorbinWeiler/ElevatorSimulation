@@ -196,7 +196,7 @@
 
 .call-range label {
   display: grid;
-  grid-template-columns: minmax(92px, auto) minmax(0, 1fr) 22px;
+  grid-template-columns: minmax(92px, auto) 72px;
   align-items: center;
   gap: 6px;
   color: #62675d;
@@ -204,8 +204,24 @@
 }
 
 .call-range input {
-  width: 100%;
-  accent-color: #69c96f;
+  width: 72px;
+  height: 32px;
+  border: 1px solid #d5d9cf;
+  border-radius: 6px;
+  background: #fafbf7;
+  color: #171916;
+  text-align: center;
+}
+
+.call-range button {
+  height: 32px;
+  border: 1px solid #d6dacf;
+  border-radius: 6px;
+  background: #eff1eb;
+  color: #555a50;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .traffic-controls {
@@ -276,6 +292,74 @@
   color: white;
 }
 
+.compare-controls {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #dde1d7;
+  border-radius: 8px;
+  background: white;
+  color: #62675d;
+}
+
+.compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.compare-header button,
+.compare-scenario > button {
+  height: 28px;
+  border: 1px solid #d6dacf;
+  border-radius: 6px;
+  background: #fafbf7;
+  color: #555a50;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.compare-controls label {
+  display: grid;
+  gap: 4px;
+}
+
+.compare-controls input,
+.compare-controls textarea {
+  width: 100%;
+  border: 1px solid #d5d9cf;
+  border-radius: 5px;
+  background: #fafbf7;
+  color: #171916;
+  padding: 6px;
+}
+
+.compare-controls textarea {
+  min-height: 74px;
+  resize: vertical;
+  font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.compare-scenarios {
+  display: grid;
+  gap: 7px;
+}
+
+.compare-scenario {
+  padding: 8px;
+  border: 1px solid #e1e4dc;
+  border-radius: 7px;
+  background: #fcfdf9;
+}
+
+.compare-scenario summary {
+  cursor: pointer;
+  font-weight: 800;
+  margin-bottom: 6px;
+}
+
 .apply-button,
 .run-button {
   height: 42px;
@@ -313,9 +397,7 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 82px 58px 1fr;
-  padding: 22px 28px 20px;
-  grid-template-rows: 82px 1fr;
+  grid-template-rows: 82px 58px minmax(0, 1fr);
   padding: 22px clamp(18px, 1.5vw, 32px) 20px;
 }
 
@@ -370,9 +452,96 @@
 
 .car-metrics { overflow-x: auto; }
 
+.comparison-results {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.comparison-card {
+  padding: 10px;
+  border: 1px solid #d7dbd1;
+  border-radius: 8px;
+  background: rgba(250,251,247,.8);
+}
+
+.comparison-card h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.comparison-card p {
+  margin: 0 0 8px;
+  color: #777c70;
+  font-size: 11px;
+}
+
+.comparison-metrics,
+.comparison-cars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.comparison-metrics span,
+.comparison-cars span {
+  padding: 6px 7px;
+  border: 1px solid #d7dbd1;
+  border-radius: 6px;
+  background: white;
+  color: #6b7066;
+  font-size: 10px;
+}
+
+.comparison-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 18, 14, .42);
+}
+
+.comparison-modal {
+  width: min(940px, 100%);
+  max-height: min(84vh, 860px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid #cfd4c8;
+  border-radius: 12px;
+  background: #f7f9f3;
+}
+
+.comparison-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.comparison-modal-header h3 {
+  margin: 0;
+  color: #2a2e27;
+  font-size: 16px;
+}
+
+.comparison-modal-header button {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #d2d7cc;
+  border-radius: 6px;
+  background: white;
+  color: #5d6457;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .building {
   position: relative;
   min-height: 0;
+  height: 100%;
   display: grid;
   grid-template-columns: clamp(58px, 4vw, 76px) minmax(0, 1fr);
   margin-top: 4px;
