@@ -8,6 +8,10 @@ Run the backend from [backend/main.go](backend/main.go). It starts an HTTP serve
   - JSON body: `{ "numFloors": 8, "numCars": 3 }`
 - `POST /api/call` enqueues a floor call.
   - JSON body: `{ "floor": 6, "direction": "up" }`
+- `POST /api/emergency` manually controls emergency modes.
+  - Fire recall: `{ "mode": "fire_recall", "fireRecallFloor": 1 }`
+  - Power failure: `{ "mode": "power_failure" }`
+  - Clear active mode: `{ "mode": "none" }`
 - `GET /api/log` returns the backend event log, including each event's simulation tick and `simulationTime` formatted as `HH:MM:SS`.
 - Events are also appended as JSON Lines to `elevator-events.jsonl` in the backend working directory.
 - `GET /api/metrics` returns aggregate and per-car monitoring metrics.
@@ -18,6 +22,8 @@ Run the backend from [backend/main.go](backend/main.go). It starts an HTTP serve
   - `snapshot`: full state when connecting
   - `tick`: emitted each simulation tick with car states
   - `car_arrived`: emitted when a car reaches a requested floor and opens doors
+  - `operation_error`: emitted when door obstruction or overload safety logic triggers
+- Car state snapshots now include `currentLoad`, `ratedLoad`, and `overloaded` safety fields.
 
 The Vite frontend is configured to proxy `/api` to `http://localhost:8080` in dev mode.  
 For WebSocket in dev, the frontend connects directly to `ws://localhost:8080/ws`.

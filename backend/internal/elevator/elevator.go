@@ -11,6 +11,12 @@ type Elevator struct {
 	Counter         int //Tracks the number of ticks until state change
 	Queue           []models.ElevatorInstruction
 	LastInstruction models.ElevatorInstruction
+	RatedLoad       int
+	CurrentLoad     int
+	OverloadTicks   int
+	LastError       string
+	ErrorTicks      int
+	OutOfOrder      bool
 }
 
 func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {

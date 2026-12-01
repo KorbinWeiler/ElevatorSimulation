@@ -66,6 +66,12 @@ const mapCarStates = (carStates = []) =>
     floor: carState.floor,
     doorTimer: carState.state === 1 ? Math.max(carState.counter, 0) : 0,
     direction: stateToDirection(carState.state),
+    currentLoad: carState.currentLoad ?? 0,
+    ratedLoad: carState.ratedLoad ?? 0,
+    overloaded: Boolean(carState.overloaded),
+    lastError: carState.lastError ?? '',
+    errorTicks: carState.errorTicks ?? 0,
+    outOfOrder: Boolean(carState.outOfOrder),
   }))
 
 const buildWsUrl = () => {
@@ -109,6 +115,10 @@ function App() {
   const [comparisonResults, setComparisonResults] = useState([])
   const [comparisonModalOpen, setComparisonModalOpen] = useState(false)
   const [comparing, setComparing] = useState(false)
+  const [queuedDoorTrigger, setQueuedDoorTrigger] = useState(false)
+  const [queuedOverloadTrigger, setQueuedOverloadTrigger] = useState(false)
+  const [emergencyMode, setEmergencyMode] = useState('none')
+  const [fireRecallFloor, setFireRecallFloor] = useState(1)
   const socketRef = useRef(null)
 
   const updateTrafficMode = async (nextMode) => {
@@ -166,6 +176,72 @@ function App() {
       setAutoMode(snapshot.autoMode)
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to update mode')
+    }
+  }
+
+  const triggerSafetyEvent = async (eventType) => {
+    try {
+      setApiError('')
+      const response = await fetch(`/api/trigger/${eventType}`, { method: 'POST' })
+      if (!response.ok) {
+        const message = await response.text()
+        throw new Error(message || `Failed to trigger ${eventType}`)
+      }
+      const result = await response.json()
+      const snapshot = result.snapshot
+      if (snapshot) {
+        setCars(mapCarStates(snapshot.cars))
+        setQueuedDoorTrigger(Boolean(snapshot.queuedDoorObstruction))
+        setQueuedOverloadTrigger(Boolean(snapshot.queuedOverload))
+      }
+      if (eventType === 'door-obstruction') setQueuedDoorTrigger(true)
+      if (eventType === 'overload') setQueuedOverloadTrigger(true)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : `Failed to trigger ${eventType}`)
+    }
+  }
+
+  const toggleCarOutOfOrder = async (carId, nextOutOfOrder) => {
+    try {
+      setApiError('')
+      const response = await fetch(`/api/cars/${carId}/out-of-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ outOfOrder: nextOutOfOrder }),
+      })
+      if (!response.ok) {
+        const message = await response.text()
+        throw new Error(message || `Failed to update elevator ${carId}`)
+      }
+
+      const updateEmergencyMode = async (mode) => {
+        try {
+          setApiError('')
+          const payload = {
+            mode,
+            fireRecallFloor: Math.max(1, Math.min(floors, Number(fireRecallFloor) || 1)),
+          }
+          const response = await fetch('/api/emergency', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          if (!response.ok) {
+            const message = await response.text()
+            throw new Error(message || `Failed to update emergency mode (${response.status})`)
+          }
+          const snapshot = await response.json()
+          setCars(mapCarStates(snapshot.cars))
+          setEmergencyMode(snapshot.emergencyMode ?? 'none')
+          setFireRecallFloor(snapshot.fireRecallFloor ?? 1)
+        } catch (error) {
+          setApiError(error instanceof Error ? error.message : 'Failed to update emergency mode')
+        }
+      }
+      const snapshot = await response.json()
+      setCars(mapCarStates(snapshot.cars))
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : `Failed to update elevator ${carId}`)
     }
   }
 
@@ -353,6 +429,18 @@ function App() {
   }, [comparisonModalOpen])
 
   useEffect(() => {
+    if (queuedDoorTrigger && cars.some((car) => car.lastError === 'door_obstruction')) {
+      setQueuedDoorTrigger(false)
+    }
+  }, [cars, queuedDoorTrigger])
+
+  useEffect(() => {
+    if (queuedOverloadTrigger && cars.some((car) => car.lastError === 'overloaded' || car.overloaded)) {
+      setQueuedOverloadTrigger(false)
+    }
+  }, [cars, queuedOverloadTrigger])
+
+  useEffect(() => {
     if (!shouldConnect) {
       socketRef.current?.close()
       return undefined
@@ -374,10 +462,14 @@ function App() {
         }
         const { type, data } = payload
 
-        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated' || type === 'speed_updated' || type === 'traffic_updated') {
+        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated' || type === 'speed_updated' || type === 'traffic_updated' || type === 'car_status_updated' || type === 'safety_trigger_updated' || type === 'emergency_mode_updated') {
           setFloors(data.numFloors)
           setCarCount(data.cars.length)
           setCars(mapCarStates(data.cars))
+          setQueuedDoorTrigger(Boolean(data.queuedDoorObstruction))
+          setQueuedOverloadTrigger(Boolean(data.queuedOverload))
+          setEmergencyMode(data.emergencyMode ?? 'none')
+          setFireRecallFloor(data.fireRecallFloor ?? 1)
           if (data.metrics) setMetrics(data.metrics)
           setAutoMode(data.autoMode)
           setZones(data.zones)
@@ -568,6 +660,67 @@ function App() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="safety-controls">
+          <span>Safety event triggers</span>
+          <small>Apply to the next car that stops</small>
+          <button
+            type="button"
+            className={queuedDoorTrigger ? 'queued' : ''}
+            onClick={() => triggerSafetyEvent('door-obstruction')}
+            aria-pressed={queuedDoorTrigger}
+          >
+            {queuedDoorTrigger ? 'Door obstruction queued' : 'Trigger door obstruction'}
+          </button>
+          {cars.some((car) => car.lastError === 'door_obstruction') && (
+            <span className="active-safety-status">Door obstruction active</span>
+          )}
+          <button
+            type="button"
+            className={queuedOverloadTrigger ? 'queued' : ''}
+            onClick={() => triggerSafetyEvent('overload')}
+            aria-pressed={queuedOverloadTrigger}
+          >
+            {queuedOverloadTrigger ? 'Overload queued' : 'Trigger overload'}
+          </button>
+          {cars.some((car) => car.overloaded || car.lastError === 'overloaded') && (
+            <span className="active-safety-status">Overload active</span>
+          )}
+        </div>
+
+        <div className="emergency-controls">
+          <span>Emergency modes</span>
+          <small>Manual only · last activated mode wins</small>
+          <label>
+            <span>Fire recall floor</span>
+            <input
+              type="number"
+              min="1"
+              max={floors}
+              value={fireRecallFloor}
+              onChange={(event) => setFireRecallFloor(Math.max(1, Math.min(floors, Number(event.target.value) || 1)))}
+            />
+          </label>
+          <button
+            type="button"
+            className={emergencyMode === 'fire_recall' ? 'active' : ''}
+            onClick={() => updateEmergencyMode(emergencyMode === 'fire_recall' ? 'none' : 'fire_recall')}
+          >
+            {emergencyMode === 'fire_recall' ? 'Clear fire recall' : 'Activate fire recall'}
+          </button>
+          <button
+            type="button"
+            className={emergencyMode === 'power_failure' ? 'active' : ''}
+            onClick={() => updateEmergencyMode(emergencyMode === 'power_failure' ? 'none' : 'power_failure')}
+          >
+            {emergencyMode === 'power_failure' ? 'Clear power failure' : 'Activate power failure'}
+          </button>
+          {emergencyMode !== 'none' && (
+            <span className="active-safety-status">
+              Active mode: {emergencyMode === 'fire_recall' ? `Fire recall (floor ${fireRecallFloor})` : 'Power failure'}
+            </span>
+          )}
         </div>
 
         <section className="compare-controls">
@@ -789,15 +942,34 @@ function App() {
                   <div className="floor-line" key={index} />
                 ))}
                 <div
-                  className={`elevator ${car.direction} ${car.doorTimer > 0 ? 'doors-open' : ''}`}
+                  className={`elevator ${car.direction} ${car.doorTimer > 0 ? 'doors-open' : ''} ${car.lastError || car.overloaded || car.outOfOrder ? 'car-error' : ''}`}
                   style={{ top: `${((floors - car.floor + 0.5) / floors) * 100}%` }}
-                  aria-label={`Elevator ${car.id} at floor ${car.floor}`}
+                  aria-label={`Elevator ${car.id} at floor ${car.floor}${car.lastError ? `, error ${car.lastError}` : ''}${car.overloaded ? ', overloaded' : ''}`}
                 >
-                  <div className="car-top">E{car.id}</div>
+                  <div className="car-top">
+                    E{car.id}
+                    {(car.lastError || car.overloaded) && <span className="car-error-badge" title={car.lastError || 'overloaded'}>!</span>}
+                  </div>
                   <div className="door left-door" />
                   <div className="door right-door" />
                   <span className="floor-indicator">{car.floor}</span>
+                  {(car.currentLoad > 0 || car.ratedLoad > 0) && (
+                    <span className={`load-indicator ${car.overloaded ? 'overloaded' : ''}`}>
+                      {car.currentLoad}/{car.ratedLoad}
+                    </span>
+                  )}
                 </div>
+                {car.outOfOrder && (
+                  <div className="shaft-out-of-order-banner">OUT OF ORDER · E{car.id}</div>
+                )}
+                <button
+                  type="button"
+                  className={`shaft-status-button ${car.outOfOrder ? 'out-of-order' : ''}`}
+                  onClick={() => toggleCarOutOfOrder(car.id, !car.outOfOrder)}
+                  aria-pressed={car.outOfOrder}
+                >
+                  {car.outOfOrder ? `E${car.id} out of order` : `Mark E${car.id} out of order`}
+                </button>
               </div>
             ))}
           </div>

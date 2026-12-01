@@ -292,6 +292,105 @@
   color: white;
 }
 
+.safety-controls {
+  display: grid;
+  gap: 7px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #e2b3a8;
+  border-radius: 8px;
+  background: #fffaf8;
+  color: #62675d;
+  font-size: clamp(12px, .8vw, 16px);
+  font-weight: 800;
+}
+
+.safety-controls small {
+  color: #858a7e;
+  font-size: clamp(10px, .65vw, 13px);
+}
+
+.safety-controls button {
+  height: 36px;
+  border: 1px solid #d4c8c2;
+  border-radius: 6px;
+  background: #fff;
+  color: #6d5148;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.safety-controls button:hover { background: #f8eee9; }
+.safety-controls button.queued {
+  border-color: #d57a68;
+  background: #d57a68;
+  color: white;
+}
+
+.active-safety-status {
+  padding: 7px 8px;
+  border: 1px solid #c95f4b;
+  border-radius: 6px;
+  background: #fff1ed;
+  color: #a83f2f;
+  font-size: 10px;
+  text-align: center;
+}
+
+.emergency-controls {
+  display: grid;
+  gap: 7px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid #d2b48a;
+  border-radius: 8px;
+  background: #fffdf6;
+  color: #62675d;
+  font-size: clamp(12px, .8vw, 16px);
+  font-weight: 800;
+}
+
+.emergency-controls small {
+  color: #858a7e;
+  font-size: clamp(10px, .65vw, 13px);
+}
+
+.emergency-controls label {
+  display: grid;
+  grid-template-columns: 1fr 72px;
+  align-items: center;
+  gap: 6px;
+}
+
+.emergency-controls input {
+  width: 72px;
+  height: 32px;
+  border: 1px solid #d5d9cf;
+  border-radius: 6px;
+  background: #fafbf7;
+  color: #171916;
+  text-align: center;
+}
+
+.emergency-controls button {
+  height: 34px;
+  border: 1px solid #d8cdb8;
+  border-radius: 6px;
+  background: #fff;
+  color: #6b5b3f;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.emergency-controls button:hover { background: #f9f2de; }
+.emergency-controls button.active {
+  border-color: #b3832d;
+  background: #b3832d;
+  color: white;
+}
+
 .compare-controls {
   display: grid;
   gap: 8px;
@@ -624,6 +723,54 @@
 }
 .shaft:last-child { border-right: 0; }
 
+.shaft-status-button {
+  position: absolute;
+  left: 50%;
+  bottom: 7px;
+  z-index: 8;
+  width: max-content;
+  max-width: calc(100% - 8px);
+  height: 24px;
+  transform: translateX(-50%);
+  padding: 0 8px;
+  border: 1px solid #bbc1b3;
+  border-radius: 12px;
+  background: rgba(250,251,247,.94);
+  color: #62675d;
+  font-size: 8px;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shaft-status-button:hover { background: white; }
+.shaft-status-button.out-of-order {
+  border-color: #c95f4b;
+  background: #c95f4b;
+  color: white;
+}
+
+.shaft-out-of-order-banner {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  z-index: 9;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  transform: translateX(-50%);
+  padding: 6px 8px;
+  border: 1px solid #a84433;
+  border-radius: 5px;
+  background: #c95f4b;
+  color: white;
+  box-shadow: 0 3px 10px rgba(127,45,31,.22);
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: .04em;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .floor-line {
   height: calc(100% / var(--floors));
   border-bottom: 1px solid rgba(185,191,178,.48);
@@ -649,6 +796,16 @@
 
 .elevator.up { box-shadow: 0 -8px 14px rgba(109,203,114,.24); }
 .elevator.down { box-shadow: 0 8px 14px rgba(109,203,114,.24); }
+.elevator.car-error {
+  border-color: #c95f4b;
+  box-shadow: 0 0 0 3px rgba(201,95,75,.18), 0 5px 12px rgba(45,50,40,.12);
+  animation: error-pulse 700ms ease-in-out infinite alternate;
+}
+
+@keyframes error-pulse {
+  from { filter: saturate(.9); }
+  to { filter: saturate(1.35) brightness(.96); }
+}
 
 .car-top {
   position: absolute;
@@ -694,6 +851,42 @@
   color: #a8efaa;
   font: 800 8px/18px monospace;
   text-align: center;
+}
+
+.car-error-badge {
+  position: absolute;
+  right: -8px;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: #c95f4b;
+  color: white;
+  font: 900 9px/12px sans-serif;
+  text-align: center;
+}
+
+.load-indicator {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  z-index: 7;
+  transform: translateX(-50%);
+  min-width: 28px;
+  height: 14px;
+  border: 1px solid #abb2a2;
+  border-radius: 7px;
+  background: #f8f9f5;
+  color: #62675d;
+  font: 800 7px/12px monospace;
+  text-align: center;
+}
+
+.load-indicator.overloaded {
+  border-color: #c95f4b;
+  background: #fff1ed;
+  color: #a83f2f;
 }
 
 @media (max-height: 680px) {

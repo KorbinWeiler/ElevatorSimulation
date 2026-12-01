@@ -368,6 +368,242 @@ func TestUpdateOneCarWithQueueItems(t *testing.T) {
 	}
 }
 
+func TestOverloadedCarStallsUntilLoadReduced(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:    4,
+		Counter:     1,
+		State:       models.DoorsOpening,
+		RatedLoad:   10,
+		CurrentLoad: 12,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:                []*elevator.Elevator{car},
+		Logger:              &logger.Logger{},
+		overloadReassignAge: 4,
+	}
+
+	s.AdvanceTick()
+
+	if car.CurFloor != 4 {
+		t.Fatalf("car floor = %d, want 4 while overloaded", car.CurFloor)
+	}
+	if car.State != models.DoorsOpening {
+		t.Fatalf("car state = %v, want DoorsOpening while overloaded", car.State)
+	}
+	if len(car.Queue) != 1 {
+		t.Fatalf("car queue len = %d, want 1 while overloaded", len(car.Queue))
+	}
+}
+
+func TestDoorObstructionReopensDoorAndLogsOperationError(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 2,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.DoorsClosing, Floor: 2, Duration: 2, TripID: 9, Phase: "pickup"},
+			{NewState: models.Idle, Floor: 2, Duration: 2, TripID: 9, Phase: "pickup"},
+		},
+	}
+	s := &Simulation{
+		Cars:                []*elevator.Elevator{car},
+		Logger:              &logger.Logger{},
+		doorObstructionRate: 1,
+	}
+
+	s.AdvanceTick()
+
+	if len(car.Queue) < 3 {
+		t.Fatalf("queue len = %d, want at least 3 safety instructions", len(car.Queue))
+	}
+	if car.Queue[0].NewState != models.DoorsOpening || car.Queue[0].Phase != "safety" {
+		t.Fatalf("queue[0] = %+v, want safety door reopen", car.Queue[0])
+	}
+	events := s.Events()
+	if len(events) == 0 {
+		t.Fatal("expected logged operation_error event")
+	}
+	last := events[len(events)-1]
+	if last.Type != "operation_error" {
+		t.Fatalf("event type = %q, want operation_error", last.Type)
+	}
+}
+
+func TestNextDoorObstructionTriggerTargetsStoppingCar(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:  1,
+		Counter:   1,
+		State:     models.MovingUp,
+		RatedLoad: 10,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.DoorsOpening, Floor: 3, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:   []*elevator.Elevator{car},
+		Logger: &logger.Logger{},
+	}
+
+	if !s.TriggerNextDoorObstruction() {
+		t.Fatal("door trigger should be queued")
+	}
+	if s.TriggerNextDoorObstruction() {
+		t.Fatal("duplicate door trigger should be rejected")
+	}
+
+	s.AdvanceTick()
+
+	if car.LastError != "door_obstruction" {
+		t.Fatalf("last error = %q, want door_obstruction", car.LastError)
+	}
+	if car.State != models.DoorsOpening {
+		t.Fatalf("state = %v, want DoorsOpening", car.State)
+	}
+}
+
+func TestNextOverloadTriggerTargetsStoppingCar(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:  1,
+		Counter:   1,
+		State:     models.MovingUp,
+		RatedLoad: 10,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.DoorsOpening, Floor: 3, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:   []*elevator.Elevator{car},
+		Logger: &logger.Logger{},
+	}
+
+	if !s.TriggerNextOverload() {
+		t.Fatal("overload trigger should be queued")
+	}
+
+	s.AdvanceTick()
+
+	if car.CurrentLoad != 11 {
+		t.Fatalf("current load = %d, want 11", car.CurrentLoad)
+	}
+	if !s.isCarOverloaded(car) {
+		t.Fatal("triggered car should be overloaded")
+	}
+	if car.LastError != "overloaded" {
+		t.Fatalf("last error = %q, want overloaded", car.LastError)
+	}
+}
+
+func TestCarWithDoorErrorStallsMovement(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:  2,
+		State:     models.Idle,
+		Counter:   1,
+		RatedLoad: 10,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+		},
+		LastError:  "door_obstruction",
+		ErrorTicks: 20,
+	}
+	s := &Simulation{
+		Cars:   []*elevator.Elevator{car},
+		Logger: &logger.Logger{},
+	}
+
+	s.AdvanceTick()
+
+	if car.CurFloor != 2 {
+		t.Fatalf("cur floor = %d, want 2 while in error state", car.CurFloor)
+	}
+	if len(car.Queue) != 1 {
+		t.Fatalf("queue len = %d, want movement queue retained", len(car.Queue))
+	}
+}
+
+func TestOverloadReassignsPickupToDifferentCar(t *testing.T) {
+	carOne := &elevator.Elevator{
+		CurFloor: 3,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.DoorsOpening, Floor: 3, Duration: 2, TripID: 30, Phase: "pickup"},
+			{NewState: models.MovingUp, Floor: 4, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.MovingUp, Floor: 5, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.DoorsOpening, Floor: 5, Duration: 4, TripID: 31, Phase: "dropoff"},
+			{NewState: models.DoorsClosing, Floor: 5, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.Idle, Floor: 5, Duration: 2, TripID: 31, Phase: "dropoff"},
+		},
+		RatedLoad: 8,
+	}
+	carTwo := &elevator.Elevator{
+		CurFloor:  1,
+		State:     models.Idle,
+		RatedLoad: 8,
+	}
+	s := &Simulation{
+		Cars:                []*elevator.Elevator{carOne, carTwo},
+		NumFloors:           8,
+		Occupancy:           []int{1, 1, 1, 1, 1, 1, 1, 1},
+		Logger:              &logger.Logger{},
+		overloadRate:        1,
+		doorObstructionRate: 0,
+		overloadReassignAge: 2,
+		pendingTrips: []pendingTrip{
+			{CarID: 1, PickupFloor: 3, DropFloor: 5, RequestTick: 0, PickupTick: 1, Boarded: true, TripID: 31, Direction: "up"},
+		},
+	}
+
+	s.AdvanceTick()
+	if carOne.CurrentLoad <= carOne.RatedLoad {
+		t.Fatalf("carOne load = %d, want overload above %d", carOne.CurrentLoad, carOne.RatedLoad)
+	}
+
+	s.AdvanceTick()
+	s.AdvanceTick()
+
+	if carOne.CurrentLoad != carOne.RatedLoad {
+		t.Fatalf("carOne load = %d, want reduced to rated load %d", carOne.CurrentLoad, carOne.RatedLoad)
+	}
+	if len(s.pendingTrips) != 0 {
+		t.Fatalf("pending trips = %d, want reassigned dropoff removed from overloaded car", len(s.pendingTrips))
+	}
+	if len(s.waitingCalls) != 1 {
+		t.Fatalf("waiting calls = %d, want 1 reassigned pickup", len(s.waitingCalls))
+	}
+	if s.waitingCalls[0].CarID != 2 {
+		t.Fatalf("reassigned car id = %d, want 2", s.waitingCalls[0].CarID)
+	}
+	if len(carTwo.Queue) == 0 {
+		t.Fatal("expected second car to receive reassigned pickup queue")
+	}
+
+	events := s.Events()
+	foundOverload := false
+	foundReassign := false
+	for _, event := range events {
+		if event.Type != "operation_error" {
+			continue
+		}
+		payload, ok := event.Data.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if payload["error"] == "overloaded" {
+			foundOverload = true
+		}
+		if payload["error"] == "overload_reassignment" {
+			foundReassign = true
+		}
+	}
+	if !foundOverload {
+		t.Fatal("expected overloaded operation_error log")
+	}
+	if !foundReassign {
+		t.Fatal("expected overload_reassignment operation_error log")
+	}
+}
+
 func TestUpdateTwoCarsWithQueueItems(t *testing.T) {
 	carOne := &elevator.Elevator{
 		CurFloor: 1,
@@ -834,5 +1070,218 @@ func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
 	calls := s.GenerateAutoCalls()
 	if len(calls) < 1 || len(calls) > 2 {
 		t.Fatalf("generated calls = %d, want 1 or 2 due to burst jitter", len(calls))
+	}
+}
+
+func TestOutOfOrderCarStopsAtNextFloorAndEvacuatesPassengers(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 3,
+		State:    models.MovingUp,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 4, Duration: 2},
+			{NewState: models.DoorsOpening, Floor: 4, Duration: 4, TripID: 40, Phase: "dropoff"},
+		},
+		CurrentLoad: 6,
+		RatedLoad:   10,
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car},
+		NumFloors: 8,
+		Logger:    &logger.Logger{},
+		pendingTrips: []pendingTrip{
+			{CarID: 1, PickupFloor: 1, DropFloor: 7, Boarded: true, TripID: 40},
+		},
+		waitingCalls: []waitingCall{
+			{CarID: 1, PickupFloor: 5, Destination: 7, PickupTripID: 41},
+		},
+	}
+
+	if !s.SetCarOutOfOrder(1, true) {
+		t.Fatal("expected car to become out of order")
+	}
+	if car.CurrentLoad != 6 {
+		t.Fatalf("load before evacuation = %d, want 6", car.CurrentLoad)
+	}
+	if len(s.pendingTrips) != 0 || len(s.waitingCalls) != 0 {
+		t.Fatal("out-of-order car should clear assigned trips and waiting calls")
+	}
+	if len(car.Queue) == 0 {
+		t.Fatal("out-of-order car should receive an evacuation route")
+	}
+	foundStop := false
+	for _, instruction := range car.Queue {
+		if instruction.Floor == 4 {
+			foundStop = true
+			break
+		}
+	}
+	if !foundStop {
+		t.Fatal("out-of-order car should stop at the next floor")
+	}
+
+	s.AdvanceTick()
+	if car.CurFloor != 4 {
+		t.Fatalf("cur floor = %d, want next floor 4", car.CurFloor)
+	}
+}
+
+func TestOutOfOrderCarRejectsNewCalls(t *testing.T) {
+	outOfOrder := &elevator.Elevator{CurFloor: 3, State: models.Idle, RatedLoad: 10}
+	inService := &elevator.Elevator{CurFloor: 6, State: models.Idle, RatedLoad: 10}
+	s := &Simulation{
+		Cars:       []*elevator.Elevator{outOfOrder, inService},
+		NumFloors:  8,
+		AutoMode:   false,
+		Logger:     &logger.Logger{},
+		nextTripID: 1,
+	}
+
+	if !s.SetCarOutOfOrder(1, true) {
+		t.Fatal("first car should accept out-of-order state")
+	}
+	if !s.CallCarDirectional(5, "up") {
+		t.Fatal("call should be assigned to the in-service car")
+	}
+	if len(outOfOrder.Queue) == 0 {
+		t.Fatal("out-of-order car should retain its evacuation queue")
+	}
+	for _, call := range s.waitingCalls {
+		if call.CarID != 2 {
+			t.Fatalf("call assigned to car %d, want in-service car 2", call.CarID)
+		}
+	}
+	if s.SetCarOutOfOrder(1, false) && outOfOrder.OutOfOrder {
+		t.Fatal("out-of-order state should clear")
+	}
+}
+
+func TestReturningCarToServiceClearsEvacuationHold(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:  5,
+		State:     models.DoorsClosing,
+		Counter:   2,
+		RatedLoad: 10,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.Idle, Floor: 5, Duration: 2, Phase: "evacuation"},
+			{NewState: models.MovingDown, Floor: 4, Duration: 2, Phase: "evacuation"},
+		},
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car, &elevator.Elevator{CurFloor: 8, State: models.Idle, RatedLoad: 10}},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.SetCarOutOfOrder(1, true) {
+		t.Fatal("expected car to enter out-of-order mode")
+	}
+	if !s.SetCarOutOfOrder(1, false) {
+		t.Fatal("expected car to return to in-service mode")
+	}
+	if car.State != models.Idle {
+		t.Fatalf("state = %v, want idle immediately", car.State)
+	}
+	if car.Counter != 0 {
+		t.Fatalf("counter = %d, want 0", car.Counter)
+	}
+	if len(car.Queue) != 0 {
+		t.Fatalf("queue len = %d, want evacuation queue cleared", len(car.Queue))
+	}
+	if car.OutOfOrder {
+		t.Fatal("car should no longer be out of order")
+	}
+
+	if !s.CallCarDirectional(5, "down") {
+		t.Fatal("call at floor 5 should now be assignable immediately")
+	}
+	if len(car.Queue) == 0 {
+		t.Fatal("car should be available for immediate new call assignment")
+	}
+}
+
+func TestFireRecallMovesCarsAndRejectsCalls(t *testing.T) {
+	first := &elevator.Elevator{CurFloor: 6, State: models.Idle, RatedLoad: 10}
+	second := &elevator.Elevator{CurFloor: 2, State: models.Idle, RatedLoad: 10}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{first, second},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.SetFireRecallFloor(3) {
+		t.Fatal("expected fire recall floor to be set")
+	}
+	if !s.ActivateEmergencyMode("fire_recall") {
+		t.Fatal("expected fire recall mode activation")
+	}
+	if s.CallCarDirectional(5, "up") {
+		t.Fatal("calls should be rejected during emergency mode")
+	}
+
+	for i := 0; i < 20; i++ {
+		s.AdvanceTick()
+	}
+
+	if first.CurFloor != 3 || second.CurFloor != 3 {
+		t.Fatalf("cars should be recalled to floor 3, got %d and %d", first.CurFloor, second.CurFloor)
+	}
+	if first.State != models.DoorsOpening || second.State != models.DoorsOpening {
+		t.Fatal("cars should hold doors open at fire recall floor")
+	}
+}
+
+func TestPowerFailureMovesOneCarAtATime(t *testing.T) {
+	first := &elevator.Elevator{CurFloor: 5, State: models.Idle, RatedLoad: 10}
+	second := &elevator.Elevator{CurFloor: 7, State: models.Idle, RatedLoad: 10}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{first, second},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.ActivateEmergencyMode("power_failure") {
+		t.Fatal("expected power failure mode activation")
+	}
+	startSecond := second.CurFloor
+	for i := 0; i < 8; i++ {
+		s.AdvanceTick()
+	}
+	if second.CurFloor != startSecond {
+		t.Fatalf("second car moved before first completed recall: got %d, want %d", second.CurFloor, startSecond)
+	}
+}
+
+func TestClearEmergencyModeResetsCarsToIdle(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 4,
+		State:    models.DoorsOpening,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingDown, Floor: 3, Duration: 2},
+		},
+		RatedLoad: 10,
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car},
+		NumFloors: 8,
+		Logger:    &logger.Logger{},
+	}
+	if !s.ActivateEmergencyMode("fire_recall") {
+		t.Fatal("expected emergency mode activation")
+	}
+	s.ClearEmergencyMode()
+
+	if car.State != models.Idle {
+		t.Fatalf("state = %v, want idle", car.State)
+	}
+	if car.Counter != 0 {
+		t.Fatalf("counter = %d, want 0", car.Counter)
+	}
+	if len(car.Queue) != 0 {
+		t.Fatalf("queue len = %d, want 0", len(car.Queue))
 	}
 }

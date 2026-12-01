@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,11 @@ type speedRequest struct {
 
 type trafficRequest struct {
 	TrafficMode string `json:"trafficMode"`
+}
+
+type emergencyModeRequest struct {
+	Mode            string `json:"mode"`
+	FireRecallFloor int    `json:"fireRecallFloor"`
 }
 
 type compareScenarioRequest struct {
@@ -139,6 +145,10 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux.HandleFunc("/api/traffic", server.handleUpdateTraffic)
 	mux.HandleFunc("/api/compare", server.handleCompareConfigurations)
 	mux.HandleFunc("/api/log", server.handleGetLog)
+	mux.HandleFunc("/api/trigger/door-obstruction", server.handleTriggerDoorObstruction)
+	mux.HandleFunc("/api/trigger/overload", server.handleTriggerOverload)
+	mux.HandleFunc("/api/emergency", server.handleEmergencyMode)
+	mux.HandleFunc("/api/cars/", server.handleCarStatus)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
 
@@ -455,9 +465,121 @@ func (s *Server) handleGetLog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sim.Events())
+}
+
+func (s *Server) handleTriggerDoorObstruction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.sim.TriggerNextDoorObstruction() {
+		http.Error(w, "door obstruction trigger is already queued", http.StatusConflict)
+		return
+	}
+	snapshot := s.sim.Snapshot()
+	s.broadcast("safety_trigger_updated", snapshot)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"trigger": "door_obstruction", "target": "next_car_to_stop", "snapshot": snapshot})
+}
+
+func (s *Server) handleTriggerOverload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.sim.TriggerNextOverload() {
+		http.Error(w, "overload trigger is already queued", http.StatusConflict)
+		return
+	}
+	snapshot := s.sim.Snapshot()
+	s.broadcast("safety_trigger_updated", snapshot)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"trigger": "overload", "target": "next_car_to_stop", "snapshot": snapshot})
+}
+
+func (s *Server) handleEmergencyMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request emergencyModeRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(request.Mode))
+	switch mode {
+	case "none":
+		s.sim.ClearEmergencyMode()
+	case "fire_recall":
+		if !s.sim.SetFireRecallFloor(request.FireRecallFloor) {
+			http.Error(w, "fireRecallFloor must be within configured floors", http.StatusBadRequest)
+			return
+		}
+		if !s.sim.ActivateEmergencyMode("fire_recall") {
+			http.Error(w, "failed to activate fire recall", http.StatusBadRequest)
+			return
+		}
+	case "power_failure":
+		if !s.sim.ActivateEmergencyMode("power_failure") {
+			http.Error(w, "failed to activate power failure", http.StatusBadRequest)
+			return
+		}
+	default:
+		http.Error(w, "mode must be none, fire_recall, or power_failure", http.StatusBadRequest)
+		return
+	}
+
+	snapshot := s.sim.Snapshot()
+	s.broadcast("emergency_mode_updated", snapshot)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func (s *Server) handleCarStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	pathPrefix := "/api/cars/"
+	if !strings.HasPrefix(r.URL.Path, pathPrefix) {
+		http.NotFound(w, r)
+		return
+	}
+	suffix := strings.TrimPrefix(r.URL.Path, pathPrefix)
+	parts := strings.Split(strings.Trim(suffix, "/"), "/")
+	if len(parts) != 2 || parts[1] != "out-of-order" {
+		http.NotFound(w, r)
+		return
+	}
+	carID, err := strconv.Atoi(parts[0])
+	if err != nil {
+		http.Error(w, "invalid car id", http.StatusBadRequest)
+		return
+	}
+	var request struct {
+		OutOfOrder bool `json:"outOfOrder"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+	if !s.sim.SetCarOutOfOrder(carID, request.OutOfOrder) {
+		http.Error(w, "invalid car id", http.StatusBadRequest)
+		return
+	}
+	snapshot := s.sim.Snapshot()
+	s.broadcast("car_status_updated", snapshot)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(snapshot)
 }
 
 func (s *Server) handleCompareConfigurations(w http.ResponseWriter, r *http.Request) {
