@@ -336,14 +336,14 @@ func (s *Server) handleUpdateSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	validSpeed := false
-	for _, speed := range []float64{0.25, 0.5, 1, 1.5, 2} {
+	for _, speed := range []float64{0.25, 0.5, 1, 2, 5} {
 		if request.Speed == speed {
 			validSpeed = true
 			break
 		}
 	}
 	if !validSpeed {
-		http.Error(w, "speed must be 0.25, 0.5, 1, 1.5, or 2", http.StatusBadRequest)
+		http.Error(w, "speed must be 0.25, 0.5, 1, 2, or 5", http.StatusBadRequest)
 		return
 	}
 

@@ -551,7 +551,7 @@ function App() {
         <div className="speed-controls">
           <span>Simulation speed</span>
           <div className="speed-options" aria-label="Simulation speed">
-            {[0.25, 0.5, 1, 1.5, 2].map((option) => (
+            {[0.25, 0.5, 1, 2, 5].map((option) => (
               <button
                 type="button"
                 key={option}

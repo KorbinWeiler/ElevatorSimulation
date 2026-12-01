@@ -65,17 +65,32 @@ type Simulation struct {
 	TrafficMode    string
 	metricsPath    string
 	pendingTrips   []pendingTrip
+	waitingCalls   []waitingCall
 	completedTrips []completedTrip
 	peakByCar      map[int]int
+	nextTripID     int
+}
+
+type waitingCall struct {
+	CarID        int
+	PickupFloor  int
+	Destination  int
+	Direction    string
+	AssignedTick int
+	PickupTripID int
+	PickedUp     bool
 }
 
 type pendingTrip struct {
-	CarID       int
-	PickupFloor int
-	DropFloor   int
-	RequestTick int
-	PickupTick  int
-	Boarded     bool
+	CarID        int
+	PickupFloor  int
+	DropFloor    int
+	RequestTick  int
+	PickupTick   int
+	Boarded      bool
+	TripID       int
+	PickupTripID int
+	Direction    string
 }
 
 type completedTrip struct {
@@ -85,6 +100,7 @@ type completedTrip struct {
 	RequestTick int `json:"requestTick"`
 	PickupTick  int `json:"pickupTick"`
 	DropoffTick int `json:"dropoffTick"`
+	TripID      int `json:"tripId"`
 }
 
 type MetricSummary struct {
@@ -198,6 +214,8 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.Tick = 0
 	s.Cars = s.makeCars(cars)
 	s.pendingTrips = nil
+	s.waitingCalls = nil
+	s.nextTripID = 0
 	if reconfiguring {
 		s.completedTrips = nil
 		s.peakByCar = make(map[int]int)
@@ -252,24 +270,19 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 		if car.State == models.DoorsOpening {
 			carID := carID(s.Cars, car)
 			eventTick := s.Tick + 1
+			tripID := car.LastInstruction.TripID
+			phase := car.LastInstruction.Phase
 
 			for i := range s.pendingTrips {
 				trip := &s.pendingTrips[i]
-				if trip.CarID == carID && trip.Boarded && trip.DropFloor == car.CurFloor {
+				if phase == "dropoff" && trip.TripID == tripID && trip.CarID == carID && trip.Boarded {
 					s.completeTrip(*trip, eventTick)
 					s.pendingTrips = append(s.pendingTrips[:i], s.pendingTrips[i+1:]...)
 					break
 				}
 			}
-			for i := range s.pendingTrips {
-				trip := &s.pendingTrips[i]
-				if trip.CarID != carID {
-					continue
-				}
-				if trip.PickupTick < 0 && trip.PickupFloor == car.CurFloor {
-					trip.PickupTick = eventTick
-					trip.Boarded = true
-				}
+			if phase == "pickup" {
+				s.processWaitingCallsAtPickup(car, tripID, eventTick)
 			}
 		}
 	}
@@ -331,8 +344,32 @@ func (s *Simulation) CallCarDirectional(newFloor int, direction string) bool {
 		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "no eligible car"})
 		return false
 	}
-	destination := s.addRiderTrip(bestCar, newFloor, direction)
-	s.trackTrip(bestCar, newFloor, destination)
+
+	destination := s.directionalDestinationFloor(newFloor, direction)
+	if destination == 0 {
+		return false
+	}
+	if existing := s.findWaitingCallAssignment(bestCar, newFloor, direction); existing != nil {
+		s.waitingCalls = append(s.waitingCalls, waitingCall{
+			CarID: existing.CarID, PickupFloor: newFloor, Destination: destination,
+			Direction: direction, AssignedTick: existing.AssignedTick,
+			PickupTripID: existing.PickupTripID,
+		})
+		s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
+			"floor": newFloor, "destination": destination,
+			"carId": existing.CarID, "assignedTick": existing.AssignedTick, "grouped": true,
+		})
+		return true
+	}
+
+	s.nextTripID++
+	pickupTripID := s.nextTripID
+	s.addPickupRoute(bestCar, newFloor, pickupTripID)
+	s.waitingCalls = append(s.waitingCalls, waitingCall{
+		CarID: carID(s.Cars, bestCar), PickupFloor: newFloor,
+		Destination: destination, Direction: direction,
+		AssignedTick: s.Tick, PickupTripID: pickupTripID,
+	})
 	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
 		"floor":       newFloor,
 		"destination": destination,
@@ -450,8 +487,33 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 	if bestCar == nil {
 		return false
 	}
-	destination := s.addRiderTrip(bestCar, newFloor, direction)
-	s.trackTrip(bestCar, newFloor, destination)
+
+	destination := s.directionalDestinationFloor(newFloor, direction)
+	if destination == 0 {
+		return false
+	}
+	if existing := s.findWaitingCallAssignment(bestCar, newFloor, direction); existing != nil {
+		s.waitingCalls = append(s.waitingCalls, waitingCall{
+			CarID: existing.CarID, PickupFloor: newFloor, Destination: destination,
+			Direction: direction, AssignedTick: existing.AssignedTick,
+			PickupTripID: existing.PickupTripID,
+		})
+		s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
+			"floor": newFloor, "destination": destination,
+			"carId": existing.CarID, "assignedTick": existing.AssignedTick,
+			"source": "auto", "grouped": true,
+		})
+		return true
+	}
+
+	s.nextTripID++
+	pickupTripID := s.nextTripID
+	s.addPickupRoute(bestCar, newFloor, pickupTripID)
+	s.waitingCalls = append(s.waitingCalls, waitingCall{
+		CarID: carID(s.Cars, bestCar), PickupFloor: newFloor,
+		Destination: destination, Direction: direction,
+		AssignedTick: s.Tick, PickupTripID: pickupTripID,
+	})
 	s.Logger.Record(s.Tick, "call_queued", map[string]interface{}{
 		"floor":       newFloor,
 		"destination": destination,
@@ -461,15 +523,24 @@ func (s *Simulation) callCarLocked(newFloor int) bool {
 	return true
 }
 
-func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int, directions ...string) int {
+func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int, directionsAndTrip ...interface{}) int {
 	if s.NumFloors < 2 {
 		return pickupFloor
 	}
 
 	direction := "up"
-	if len(directions) > 0 {
-		direction = directions[0]
-	} else if pickupFloor == s.NumFloors {
+	tripID := 0
+	if len(directionsAndTrip) > 0 {
+		if value, ok := directionsAndTrip[0].(string); ok {
+			direction = value
+		}
+	}
+	if len(directionsAndTrip) > 1 {
+		if value, ok := directionsAndTrip[1].(int); ok {
+			tripID = value
+		}
+	}
+	if len(directionsAndTrip) == 0 && pickupFloor == s.NumFloors {
 		direction = "down"
 	}
 	destination := s.directionalDestinationFloor(pickupFloor, direction)
@@ -506,15 +577,15 @@ func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int, direc
 
 	appendFloorRoute(startFloor, pickupFloor)
 	car.Queue = append(car.Queue,
-		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2},
-		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2},
-		models.ElevatorInstruction{NewState: models.Idle, Floor: pickupFloor, Duration: 2},
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2, TripID: tripID, Phase: "pickup"},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2, TripID: tripID, Phase: "pickup"},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: pickupFloor, Duration: 2, TripID: tripID, Phase: "pickup"},
 	)
 	appendFloorRoute(pickupFloor, destination)
 	car.Queue = append(car.Queue,
-		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 4},
-		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: destination, Duration: 2},
-		models.ElevatorInstruction{NewState: models.Idle, Floor: destination, Duration: 2},
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: destination, Duration: 4, TripID: tripID, Phase: "dropoff"},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: destination, Duration: 2, TripID: tripID, Phase: "dropoff"},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: destination, Duration: 2, TripID: tripID, Phase: "dropoff"},
 	)
 	return destination
 }
@@ -749,14 +820,172 @@ func carID(cars []*elevator.Elevator, target *elevator.Elevator) int {
 	return 0
 }
 
-func (s *Simulation) trackTrip(car *elevator.Elevator, pickupFloor int, dropFloor int) {
-	s.pendingTrips = append(s.pendingTrips, pendingTrip{
-		CarID:       carID(s.Cars, car),
-		PickupFloor: pickupFloor,
-		DropFloor:   dropFloor,
-		RequestTick: s.Tick,
-		PickupTick:  -1,
-	})
+func (s *Simulation) findWaitingCallAssignment(car *elevator.Elevator, pickupFloor int, direction string) *waitingCall {
+	carID := carID(s.Cars, car)
+	for i := range s.waitingCalls {
+		call := &s.waitingCalls[i]
+		if call.CarID == carID &&
+			call.PickupFloor == pickupFloor &&
+			call.Direction == direction &&
+			!call.PickedUp {
+			return call
+		}
+	}
+	return nil
+}
+
+func (s *Simulation) addPickupRoute(car *elevator.Elevator, pickupFloor int, pickupTripID int) {
+	startFloor := car.CurFloor
+	if len(car.Queue) > 0 {
+		startFloor = car.Queue[len(car.Queue)-1].Floor
+	}
+	s.appendFloorRoute(car, startFloor, pickupFloor)
+	car.Queue = append(car.Queue,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: pickupFloor, Duration: 2, TripID: pickupTripID, Phase: "pickup"},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: pickupFloor, Duration: 2, TripID: pickupTripID, Phase: "pickup"},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: pickupFloor, Duration: 2, TripID: pickupTripID, Phase: "pickup"},
+	)
+}
+
+func (s *Simulation) processWaitingCallsAtPickup(car *elevator.Elevator, pickupTripID int, pickupTick int) {
+	carID := carID(s.Cars, car)
+	pickupFloor := car.CurFloor
+	retained := make([]waitingCall, 0, len(s.waitingCalls))
+	lastDropFloor := pickupFloor
+	insertIndex := s.pickupInsertionIndex(car, pickupFloor, pickupTripID)
+	dropoffSegment := make([]models.ElevatorInstruction, 0)
+	var matchingCalls int
+
+	for i := range s.waitingCalls {
+		call := s.waitingCalls[i]
+		if call.CarID == carID &&
+			call.PickupFloor == pickupFloor &&
+			call.PickupTripID == pickupTripID &&
+			!call.PickedUp {
+			call.PickedUp = true
+			s.nextTripID++
+			dropTripID := s.nextTripID
+			s.appendFloorRouteForList(&dropoffSegment, lastDropFloor, call.Destination)
+			dropoffSegment = append(dropoffSegment,
+				models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: call.Destination, Duration: 4, TripID: dropTripID, Phase: "dropoff"},
+				models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: call.Destination, Duration: 2, TripID: dropTripID, Phase: "dropoff"},
+				models.ElevatorInstruction{NewState: models.Idle, Floor: call.Destination, Duration: 2, TripID: dropTripID, Phase: "dropoff"},
+			)
+			lastDropFloor = call.Destination
+			s.pendingTrips = append(s.pendingTrips, pendingTrip{
+				CarID: carID, PickupFloor: pickupFloor, DropFloor: call.Destination,
+				RequestTick: call.AssignedTick, PickupTick: pickupTick,
+				Boarded: true, TripID: dropTripID,
+				PickupTripID: pickupTripID, Direction: call.Direction,
+			})
+			matchingCalls++
+			continue
+		}
+		retained = append(retained, call)
+	}
+	s.waitingCalls = retained
+	if matchingCalls > 0 {
+		updatedQueue := make([]models.ElevatorInstruction, 0, len(car.Queue)+len(dropoffSegment))
+		updatedQueue = append(updatedQueue, car.Queue[:insertIndex]...)
+		updatedQueue = append(updatedQueue, dropoffSegment...)
+		updatedQueue = append(updatedQueue, car.Queue[insertIndex:]...)
+		car.Queue = normalizeElevatorQueue(updatedQueue, car.CurFloor)
+	}
+}
+
+func normalizeElevatorQueue(queue []models.ElevatorInstruction, startFloor int) []models.ElevatorInstruction {
+	normalized := make([]models.ElevatorInstruction, 0, len(queue)*2)
+	lastFloor := startFloor
+	for _, instruction := range queue {
+		if instruction.NewState == models.MovingUp || instruction.NewState == models.MovingDown {
+			if instruction.Floor != lastFloor {
+				step := 1
+				if instruction.Floor < lastFloor {
+					step = -1
+				}
+				for floor := lastFloor + step; floor != instruction.Floor; floor += step {
+					normalized = append(normalized, models.ElevatorInstruction{
+						NewState: instruction.NewState,
+						Floor:    floor,
+						Duration: 2,
+						TripID:   instruction.TripID,
+						Phase:    instruction.Phase,
+					})
+				}
+			}
+			normalized = append(normalized, instruction)
+			lastFloor = instruction.Floor
+			continue
+		}
+		normalized = append(normalized, instruction)
+		lastFloor = instruction.Floor
+	}
+	return normalized
+}
+
+func (s *Simulation) pickupInsertionIndex(car *elevator.Elevator, pickupFloor int, pickupTripID int) int {
+	for i := range car.Queue {
+		instruction := car.Queue[i]
+		if instruction.Floor == pickupFloor &&
+			instruction.TripID == pickupTripID &&
+			instruction.Phase == "pickup" &&
+			instruction.NewState == models.Idle {
+			return i + 1
+		}
+	}
+	for i := range car.Queue {
+		instruction := car.Queue[i]
+		if instruction.Floor == pickupFloor &&
+			instruction.TripID == pickupTripID &&
+			instruction.Phase == "pickup" {
+			return i + 1
+		}
+	}
+	return len(car.Queue)
+}
+
+func (s *Simulation) appendFloorRouteForList(route *[]models.ElevatorInstruction, fromFloor int, toFloor int) {
+	if toFloor == fromFloor {
+		return
+	}
+	state := models.MovingUp
+	step := 1
+	if toFloor < fromFloor {
+		state = models.MovingDown
+		step = -1
+	}
+	for floor := fromFloor + step; ; floor += step {
+		*route = append(*route, models.ElevatorInstruction{
+			NewState: state,
+			Floor:    floor,
+			Duration: 2,
+		})
+		if floor == toFloor {
+			break
+		}
+	}
+}
+
+func (s *Simulation) appendFloorRoute(car *elevator.Elevator, fromFloor int, toFloor int) {
+	if toFloor == fromFloor {
+		return
+	}
+	state := models.MovingUp
+	step := 1
+	if toFloor < fromFloor {
+		state = models.MovingDown
+		step = -1
+	}
+	for floor := fromFloor + step; ; floor += step {
+		car.Queue = append(car.Queue, models.ElevatorInstruction{
+			NewState: state,
+			Floor:    floor,
+			Duration: 2,
+		})
+		if floor == toFloor {
+			break
+		}
+	}
 }
 
 func (s *Simulation) completeTrip(trip pendingTrip, dropoffTick int) {
@@ -767,6 +996,7 @@ func (s *Simulation) completeTrip(trip pendingTrip, dropoffTick int) {
 		RequestTick: trip.RequestTick,
 		PickupTick:  trip.PickupTick,
 		DropoffTick: dropoffTick,
+		TripID:      trip.TripID,
 	}
 	s.completedTrips = append(s.completedTrips, completed)
 	perCarCount := make(map[int]int)
@@ -842,6 +1072,9 @@ func (s *Simulation) metricSummary(carID int) MetricSummary {
 	count := 0
 	for _, trip := range s.completedTrips {
 		if carID != 0 && trip.CarID != carID {
+			continue
+		}
+		if trip.PickupTick < trip.RequestTick || trip.DropoffTick < trip.PickupTick {
 			continue
 		}
 		waitTicks += trip.PickupTick - trip.RequestTick

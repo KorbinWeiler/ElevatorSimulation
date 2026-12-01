@@ -16,14 +16,14 @@ func TestCompletedTripMetrics(t *testing.T) {
 	s.ConfigureTrafficMode("down_peak")
 
 	s.CallCar(2)
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 40; i++ {
 		s.AdvanceTick()
 	}
 
 	snapshot := s.Snapshot()
 	metrics := snapshot.Metrics.Aggregate
 	if metrics.CompletedTrips != 1 {
-		t.Fatalf("completed trips = %d, want 1", metrics.CompletedTrips)
+		t.Fatalf("completed trips = %d, want 1 (tick=%d pending=%d)", metrics.CompletedTrips, s.Tick, len(s.pendingTrips))
 	}
 	if metrics.AverageWaitSeconds <= 0 {
 		t.Fatalf("average wait = %v, want > 0", metrics.AverageWaitSeconds)
@@ -81,6 +81,57 @@ func TestMetricAveragesDivideSamplesInsteadOfSummingThem(t *testing.T) {
 	}
 	if snapshot.Cars[0].AverageTravelSeconds != 20 {
 		t.Fatalf("average travel = %v, want 20", snapshot.Cars[0].AverageTravelSeconds)
+	}
+}
+
+func TestMetricSummaryIgnoresInvalidAndNegativeTripSamples(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.completedTrips = []completedTrip{
+		{CarID: 1, RequestTick: 10, PickupTick: 12, DropoffTick: 16},
+		{CarID: 1, RequestTick: 20, PickupTick: 18, DropoffTick: 30},
+	}
+
+	snapshot := s.metricsSnapshot()
+	if snapshot.Cars[0].AverageWaitSeconds != 10 {
+		t.Fatalf("average wait = %v, want 10", snapshot.Cars[0].AverageWaitSeconds)
+	}
+	if snapshot.Cars[0].AverageTravelSeconds != 20 {
+		t.Fatalf("average travel = %v, want 20", snapshot.Cars[0].AverageTravelSeconds)
+	}
+	if snapshot.Cars[0].CompletedTrips != 1 {
+		t.Fatalf("completed trips = %d, want 1 valid trip", snapshot.Cars[0].CompletedTrips)
+	}
+}
+
+func TestMetricWindowKeepsLatest100TripsPerCar(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	for i := 0; i < 101; i++ {
+		s.completeTrip(pendingTrip{
+			CarID:       1,
+			RequestTick: i,
+			PickupTick:  i + 1,
+		}, i+2)
+	}
+
+	snapshot := s.metricsSnapshot()
+	if snapshot.Cars[0].CompletedTrips != 100 {
+		t.Fatalf("completedTrips = %d, want latest 100-trip window", snapshot.Cars[0].CompletedTrips)
+	}
+}
+
+func TestAutoCallsRemainUncappedByPendingTrips(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.ConfigureAutoMode(true, 1, 3)
+	s.Tick = 5
+	s.pendingTrips = []pendingTrip{
+		{CarID: 1}, {CarID: 1}, {CarID: 1},
+		{CarID: 2}, {CarID: 2}, {CarID: 2},
+		{CarID: 3}, {CarID: 3},
+	}
+
+	calls := s.GenerateAutoCalls()
+	if len(calls) < 1 {
+		t.Fatal("GenerateAutoCalls returned no calls; pending trips must not cap throughput")
 	}
 }
 
@@ -320,24 +371,14 @@ func TestCallCarAddsDoorInstructionsToBestCar(t *testing.T) {
 
 	s.CallCar(5)
 
-	if len(bestCar.Queue) < 6 {
-		t.Fatalf("bestCar queue length = %d, want pickup and destination instructions", len(bestCar.Queue))
+	if len(bestCar.Queue) < 4 {
+		t.Fatalf("bestCar queue length = %d, want pickup instructions", len(bestCar.Queue))
 	}
 	if bestCar.Queue[0].NewState != models.MovingUp || bestCar.Queue[0].Floor != 5 {
 		t.Fatalf("bestCar queue[0] = %+v, want arrival movement at floor 5", bestCar.Queue[0])
 	}
 	if bestCar.Queue[1].NewState != models.DoorsOpening || bestCar.Queue[1].Floor != 5 {
 		t.Fatalf("bestCar queue[1] = %+v, want DoorsOpening at floor 5", bestCar.Queue[1])
-	}
-	destinationFloor := 0
-	for _, instruction := range bestCar.Queue[4:] {
-		if instruction.NewState == models.DoorsOpening {
-			destinationFloor = instruction.Floor
-			break
-		}
-	}
-	if destinationFloor == 0 || destinationFloor == 5 {
-		t.Fatalf("destination floor = %d, want a different floor from pickup 5", destinationFloor)
 	}
 	if bestCar.Queue[2].NewState != models.DoorsClosing || bestCar.Queue[2].Floor != 5 {
 		t.Fatalf("bestCar queue[2] = %+v, want DoorsClosing at floor 5", bestCar.Queue[2])
@@ -357,8 +398,8 @@ func TestCallCarTieChoosesFirstCar(t *testing.T) {
 
 	s.CallCar(6)
 
-	if len(firstCar.Queue) < 7 {
-		t.Fatalf("firstCar queue length = %d, want pickup plus destination", len(firstCar.Queue))
+	if len(firstCar.Queue) < 6 {
+		t.Fatalf("firstCar queue length = %d, want pickup instructions", len(firstCar.Queue))
 	}
 	if firstCar.Queue[0].NewState != models.MovingUp || firstCar.Queue[0].Floor != 3 {
 		t.Fatalf("firstCar queue[0] = %+v, want MovingUp at floor 3", firstCar.Queue[0])
@@ -419,6 +460,82 @@ func TestUpPeakPickupUsesLobby(t *testing.T) {
 	}
 }
 
+func TestRepeatedDirectionalCallsGroupPickupAndPreserveFirstWait(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.AutoMode = false
+	car := s.Cars[0]
+
+	if !s.CallCarDirectional(3, "up") {
+		t.Fatal("first call should be queued")
+	}
+	if len(s.waitingCalls) != 1 {
+		t.Fatalf("waiting calls = %d, want 1", len(s.waitingCalls))
+	}
+	firstAssignedTick := s.waitingCalls[0].AssignedTick
+
+	s.CallCarDirectional(3, "up")
+
+	if len(s.waitingCalls) != 2 {
+		t.Fatalf("waiting calls = %d, want 2 calls grouped at one pickup", len(s.waitingCalls))
+	}
+	for _, call := range s.waitingCalls {
+		if call.AssignedTick != firstAssignedTick {
+			t.Fatalf("assigned tick = %d, want first assignment tick %d", call.AssignedTick, firstAssignedTick)
+		}
+		if call.PickupFloor != 3 || call.Direction != "up" {
+			t.Fatalf("unexpected grouped call: %+v", call)
+		}
+	}
+
+	pickupCount := 0
+	for _, instruction := range car.Queue {
+		if instruction.Phase == "pickup" && instruction.NewState == models.DoorsOpening {
+			pickupCount++
+		}
+	}
+	if pickupCount != 1 {
+		t.Fatalf("pickup door instructions = %d, want 1 grouped pickup", pickupCount)
+	}
+}
+
+func TestGroupedCallWaitUsesFirstCallAndArrivalTick(t *testing.T) {
+	s := NewSimWithMetrics(8, 1, "")
+	s.AutoMode = false
+	s.Tick = 15
+
+	if !s.CallCarDirectional(3, "up") {
+		t.Fatal("first call should be queued")
+	}
+	pickupTripID := s.waitingCalls[0].PickupTripID
+
+	s.Tick = 23
+	if !s.CallCarDirectional(3, "up") {
+		t.Fatal("second call should group with the first pickup")
+	}
+
+	if len(s.waitingCalls) != 2 {
+		t.Fatalf("waiting calls = %d, want 2 matching calls", len(s.waitingCalls))
+	}
+	for _, call := range s.waitingCalls {
+		if call.AssignedTick != 15 {
+			t.Fatalf("assigned tick = %d, want 15", call.AssignedTick)
+		}
+	}
+
+	s.Cars[0].CurFloor = 3
+	s.processWaitingCallsAtPickup(s.Cars[0], pickupTripID, 30)
+
+	if len(s.pendingTrips) != 2 {
+		t.Fatalf("pending trips = %d, want 2 destination trips", len(s.pendingTrips))
+	}
+	for _, trip := range s.pendingTrips {
+		waitTicks := trip.PickupTick - trip.RequestTick
+		if waitTicks != 15 {
+			t.Fatalf("grouped wait ticks = %d, want 15", waitTicks)
+		}
+	}
+}
+
 func TestDownPeakDestinationUsesLobby(t *testing.T) {
 	s := &Simulation{
 		TrafficMode: "down_peak",
@@ -467,6 +584,40 @@ func TestRiderDestinationTravelsOneFloorAtATime(t *testing.T) {
 		if instruction.NewState != models.MovingUp {
 			t.Fatalf("destination state at floor %d = %d, want MovingUp", floor, instruction.NewState)
 		}
+	}
+}
+
+func TestPickupDestinationsDoNotJumpFloors(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 3,
+		State:    models.DoorsOpening,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.DoorsClosing, Floor: 3, Duration: 2, TripID: 10, Phase: "pickup"},
+			{NewState: models.Idle, Floor: 3, Duration: 2, TripID: 10, Phase: "pickup"},
+			{NewState: models.MovingUp, Floor: 7, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:       []*elevator.Elevator{car},
+		NumFloors:  8,
+		nextTripID: 10,
+		waitingCalls: []waitingCall{
+			{CarID: 1, PickupFloor: 3, Destination: 6, Direction: "up", AssignedTick: 15, PickupTripID: 10},
+			{CarID: 1, PickupFloor: 3, Destination: 4, Direction: "up", AssignedTick: 15, PickupTripID: 10},
+		},
+	}
+
+	s.processWaitingCallsAtPickup(car, 10, 30)
+
+	startFloor := car.CurFloor
+	for _, instruction := range car.Queue {
+		if instruction.NewState != models.MovingUp && instruction.NewState != models.MovingDown {
+			continue
+		}
+		if absInt(instruction.Floor-startFloor) != 1 {
+			t.Fatalf("route jumps from floor %d to %d", startFloor, instruction.Floor)
+		}
+		startFloor = instruction.Floor
 	}
 }
 
