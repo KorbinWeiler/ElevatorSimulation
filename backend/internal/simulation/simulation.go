@@ -1,4 +1,4 @@
-﻿package simulation
+package simulation
 
 import (
 	"encoding/json"
@@ -18,18 +18,18 @@ func init() {
 }
 
 type CarState struct {
-	ID          int                  `json:"id"`
-	Floor       int                  `json:"floor"`
-	State       models.ElevatorState `json:"state"`
-	Counter     int                  `json:"counter"`
-	QueueLen    int                  `json:"queueLen"`
-	ActiveAssignments int            `json:"activeAssignments"`
-	CurrentLoad int                  `json:"currentLoad"`
-	RatedLoad   int                  `json:"ratedLoad"`
-	Overloaded  bool                 `json:"overloaded"`
-	LastError   string               `json:"lastError"`
-	ErrorTicks  int                  `json:"errorTicks"`
-	OutOfOrder  bool                 `json:"outOfOrder"`
+	ID                int                  `json:"id"`
+	Floor             int                  `json:"floor"`
+	State             models.ElevatorState `json:"state"`
+	Counter           int                  `json:"counter"`
+	QueueLen          int                  `json:"queueLen"`
+	ActiveAssignments int                  `json:"activeAssignments"`
+	CurrentLoad       int                  `json:"currentLoad"`
+	RatedLoad         int                  `json:"ratedLoad"`
+	Overloaded        bool                 `json:"overloaded"`
+	LastError         string               `json:"lastError"`
+	ErrorTicks        int                  `json:"errorTicks"`
+	OutOfOrder        bool                 `json:"outOfOrder"`
 }
 
 type Zone struct {
@@ -92,12 +92,12 @@ type Simulation struct {
 }
 
 const (
-	defaultCarRatedLoad    = 12
-	defaultOverloadAge     = 4
-	idleCarWeightBias      = 1
-	emergencyModeNone      = "none"
-	emergencyModeFire      = "fire_recall"
-	emergencyModePower     = "power_failure"
+	defaultCarRatedLoad = 12
+	defaultOverloadAge  = 4
+	idleCarWeightBias   = 1
+	emergencyModeNone   = "none"
+	emergencyModeFire   = "fire_recall"
+	emergencyModePower  = "power_failure"
 )
 
 type waitingCall struct {
@@ -1576,44 +1576,38 @@ func normalizeElevatorQueue(queue []models.ElevatorInstruction, startFloor int) 
 	normalized := make([]models.ElevatorInstruction, 0, len(queue)*2)
 	lastFloor := startFloor
 
-	appendMovement := func(targetFloor int, duration int, tripID int, phase string) {
-		if targetFloor == lastFloor {
-			return
-		}
-		state := models.MovingUp
-		step := 1
-		if targetFloor < lastFloor {
-			state = models.MovingDown
-			step = -1
-		}
-		if duration < 1 {
-			duration = 2
-		}
-		for floor := lastFloor + step; ; floor += step {
-			normalized = append(normalized, models.ElevatorInstruction{
-				NewState: state,
-				Floor:    floor,
-				Duration: duration,
-				TripID:   tripID,
-				Phase:    phase,
-			})
-			if floor == targetFloor {
-				break
+	appendRouteToStop := func(stop models.ElevatorInstruction) {
+		if stop.Floor != lastFloor {
+			state := models.MovingUp
+			step := 1
+			if stop.Floor < lastFloor {
+				state = models.MovingDown
+				step = -1
 			}
+			for floor := lastFloor + step; ; floor += step {
+				normalized = append(normalized, models.ElevatorInstruction{
+					NewState: state,
+					Floor:    floor,
+					Duration: 2,
+					TripID:   stop.TripID,
+					Phase:    stop.Phase,
+				})
+				if floor == stop.Floor {
+					break
+				}
+			}
+			lastFloor = stop.Floor
 		}
-		lastFloor = targetFloor
+		normalized = append(normalized, stop)
+		lastFloor = stop.Floor
 	}
 
 	for _, instruction := range queue {
 		if instruction.NewState == models.MovingUp || instruction.NewState == models.MovingDown {
-			appendMovement(instruction.Floor, instruction.Duration, instruction.TripID, instruction.Phase)
 			continue
 		}
-		if instruction.Floor != lastFloor {
-			appendMovement(instruction.Floor, 2, instruction.TripID, instruction.Phase)
-		}
-		normalized = append(normalized, instruction)
-		lastFloor = instruction.Floor
+
+		appendRouteToStop(instruction)
 	}
 	return normalized
 }

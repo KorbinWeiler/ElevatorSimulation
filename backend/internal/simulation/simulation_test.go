@@ -1134,6 +1134,69 @@ func TestNormalizeElevatorQueueFixesWrongDirectionMovementState(t *testing.T) {
 	}
 }
 
+func TestRemoveOverloadDropoffDoesNotCreateDirectionTurnaround(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:  5,
+		State:     models.MovingUp,
+		RatedLoad: 10,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 6, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.MovingDown, Floor: 4, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.DoorsOpening, Floor: 4, Duration: 4, TripID: 31, Phase: "dropoff"},
+		},
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car},
+		NumFloors: 8,
+		Logger:    &logger.Logger{},
+		pendingTrips: []pendingTrip{
+			{CarID: 1, PickupFloor: 3, DropFloor: 4, TripID: 31, Boarded: true},
+		},
+	}
+
+	trip, found := s.removeLastDropoffForCar(car, 1)
+	if !found || trip.TripID != 31 {
+		t.Fatal("expected overload dropoff removal")
+	}
+
+	startFloor := car.CurFloor
+	lastDirection := 0
+	for _, instruction := range car.Queue {
+		if instruction.NewState != models.MovingUp && instruction.NewState != models.MovingDown {
+			continue
+		}
+		direction := 1
+		if instruction.Floor < startFloor {
+			direction = -1
+		}
+		if direction == 0 {
+			direction = lastDirection
+		}
+		if lastDirection != 0 && direction != lastDirection {
+			t.Fatalf("queue reverses direction from floor %d to %d without a stop", startFloor, instruction.Floor)
+		}
+		lastDirection = direction
+		if absInt(instruction.Floor-startFloor) != 1 {
+			t.Fatalf("route jumps from floor %d to %d", startFloor, instruction.Floor)
+		}
+		startFloor = instruction.Floor
+	}
+}
+
+func TestNormalizeElevatorQueueDoesNotSynthesizeBareIdle(t *testing.T) {
+	queue := []models.ElevatorInstruction{
+		{NewState: models.MovingUp, Floor: 6, Duration: 2, TripID: 31, Phase: "dropoff"},
+		{NewState: models.MovingDown, Floor: 4, Duration: 2, TripID: 31, Phase: "dropoff"},
+	}
+
+	normalized := normalizeElevatorQueue(queue, 5)
+	for _, instruction := range normalized {
+		if instruction.NewState == models.Idle {
+			t.Fatalf("normalizer synthesized bare idle instruction: %+v", instruction)
+		}
+	}
+}
+
 func TestRiderTripDoesNotSpliceBackIntoExistingQueue(t *testing.T) {
 	car := &elevator.Elevator{
 		CurFloor: 5,
