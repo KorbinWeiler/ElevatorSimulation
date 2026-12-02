@@ -266,8 +266,19 @@ func TestAutoCallCadenceIsSteadyByTrafficMode(t *testing.T) {
 		t.Fatalf("random traffic interval = %d, want 5", interval)
 	}
 	s.TrafficMode = "up_peak"
-	if interval := s.steadyCallInterval(); interval != 3 {
-		t.Fatalf("peak traffic interval = %d, want 3", interval)
+	if interval := s.steadyCallInterval(); interval != 2 {
+		t.Fatalf("peak traffic interval = %d, want 2", interval)
+	}
+	if burst := s.trafficBaseCallCount(); burst != 5 {
+		t.Fatalf("up-peak burst = %d, want 5", burst)
+	}
+	s.TrafficMode = "lunch"
+	if burst := s.trafficBaseCallCount(); burst != 4 {
+		t.Fatalf("lunch burst = %d, want 4", burst)
+	}
+	s.TrafficMode = "down_peak"
+	if burst := s.trafficBaseCallCount(); burst != 5 {
+		t.Fatalf("down-peak burst = %d, want 5", burst)
 	}
 }
 
@@ -1238,11 +1249,15 @@ func absInt(value int) int {
 	return value
 }
 
-func TestGenerateAutoCallsDispatchesOneSteadyCall(t *testing.T) {
+func TestGenerateAutoCallsDispatchesUpPeakBurst(t *testing.T) {
 	s := &Simulation{
-		Cars:         []*elevator.Elevator{{CurFloor: 1, State: models.Idle}},
+		Cars: []*elevator.Elevator{
+			{CurFloor: 1, State: models.Idle},
+			{CurFloor: 1, State: models.Idle},
+			{CurFloor: 1, State: models.Idle},
+		},
 		NumFloors:    8,
-		Tick:         3,
+		Tick:         2,
 		AutoMode:     true,
 		MinAutoCalls: 2,
 		MaxAutoCalls: 2,
@@ -1251,14 +1266,14 @@ func TestGenerateAutoCallsDispatchesOneSteadyCall(t *testing.T) {
 	}
 
 	firstTickCalls := s.GenerateAutoCalls()
-	if len(firstTickCalls) != 1 {
-		t.Fatalf("tick 3 calls = %d, want 1 steady call", len(firstTickCalls))
+	if len(firstTickCalls) != 5 {
+		t.Fatalf("tick 2 calls = %d, want 5 up-peak burst calls", len(firstTickCalls))
 	}
 
-	s.Tick = 4
+	s.Tick = 3
 	nextTickCalls := s.GenerateAutoCalls()
 	if len(nextTickCalls) != 0 {
-		t.Fatalf("tick 4 calls = %d, want 0 calls between steady intervals", len(nextTickCalls))
+		t.Fatalf("tick 3 calls = %d, want 0 calls between steady intervals", len(nextTickCalls))
 	}
 }
 

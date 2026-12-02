@@ -50,6 +50,10 @@ type Snapshot struct {
 	Occupancy             []int           `json:"occupancy"`
 	Speed                 float64         `json:"speed"`
 	TrafficMode           string          `json:"trafficMode"`
+	EffectiveTrafficMode  string          `json:"effectiveTrafficMode"`
+	TrafficCallInterval   int             `json:"trafficCallInterval"`
+	TrafficBurstSize      int             `json:"trafficBurstSize"`
+	TrafficDescription    string          `json:"trafficDescription"`
 	QueuedDoorObstruction bool            `json:"queuedDoorObstruction"`
 	QueuedOverload        bool            `json:"queuedOverload"`
 	EmergencyMode         string          `json:"emergencyMode"`
@@ -1325,11 +1329,27 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	if interval <= 0 || s.Tick%interval != 0 {
 		return nil
 	}
-	floor := s.trafficPickupFloor(nil)
-	if floor == 0 || !s.callCarLocked(floor) {
-		return nil
+
+	calls := make([]int, 0, s.trafficBaseCallCount())
+	excluded := make(map[int]bool)
+	for len(calls) < s.trafficBaseCallCount() {
+		pickupExclusions := excluded
+		if s.effectiveTrafficMode() == "up_peak" || s.effectiveTrafficMode() == "down_peak" {
+			pickupExclusions = nil
+		}
+		floor := s.trafficPickupFloor(pickupExclusions)
+		if floor == 0 {
+			break
+		}
+		excluded[floor] = true
+		if s.callCarLocked(floor) {
+			calls = append(calls, floor)
+		}
+		if len(calls) > 0 && s.waitLoadIsAtLimit() {
+			break
+		}
 	}
-	return []int{floor}
+	return calls
 }
 
 func (s *Simulation) steadyCallInterval() int {
@@ -1338,8 +1358,10 @@ func (s *Simulation) steadyCallInterval() int {
 		return 8
 	case "random":
 		return 5
-	case "up_peak", "lunch", "down_peak":
+	case "lunch":
 		return 3
+	case "up_peak", "down_peak":
+		return 2
 	default:
 		return 5
 	}
@@ -1600,6 +1622,23 @@ func (s *Simulation) effectiveTrafficMode() string {
 	}
 }
 
+func (s *Simulation) trafficDescription(mode string) string {
+	switch mode {
+	case "up_peak":
+		return "Lobby-to-upper-floor demand: fast, coordinated arrivals."
+	case "down_peak":
+		return "Upper-floor-to-lobby demand: fast, coordinated departures."
+	case "lunch":
+		return "Balanced mid-rise two-way trips at a steady lunch cadence."
+	case "low":
+		return "Sparse random demand with a slower call cadence."
+	case "random":
+		return "Random floors and destinations with moderate burst volume."
+	default:
+		return "Traffic pattern active."
+	}
+}
+
 func (s *Simulation) trafficBaseCallCount() int {
 	mode := s.effectiveTrafficMode()
 	switch mode {
@@ -1607,7 +1646,9 @@ func (s *Simulation) trafficBaseCallCount() int {
 		return 1
 	case "random":
 		return 3
-	case "up_peak", "lunch", "down_peak":
+	case "lunch":
+		return 4
+	case "up_peak", "down_peak":
 		return 5
 	default:
 		return 3
@@ -1813,6 +1854,7 @@ func (s *Simulation) Snapshot() Snapshot {
 			OutOfOrder:        car.OutOfOrder,
 		})
 	}
+	effectiveTrafficMode := s.effectiveTrafficMode()
 
 	return Snapshot{
 		Tick:                  s.Tick,
@@ -1826,6 +1868,10 @@ func (s *Simulation) Snapshot() Snapshot {
 		Occupancy:             append([]int(nil), s.Occupancy...),
 		Speed:                 s.Speed,
 		TrafficMode:           s.TrafficMode,
+		EffectiveTrafficMode:  effectiveTrafficMode,
+		TrafficCallInterval:   s.steadyCallInterval(),
+		TrafficBurstSize:      s.trafficBaseCallCount(),
+		TrafficDescription:    s.trafficDescription(effectiveTrafficMode),
 		QueuedDoorObstruction: s.nextDoorObstruction,
 		QueuedOverload:        s.nextOverload,
 		EmergencyMode:         s.currentEmergencyMode(),
