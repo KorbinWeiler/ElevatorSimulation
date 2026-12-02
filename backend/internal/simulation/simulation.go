@@ -89,6 +89,7 @@ type Simulation struct {
 	fireRecallFloor     int
 	powerFailureActive  int
 	powerFailureDone    map[int]bool
+	fireServiceAccess   map[int]bool
 }
 
 const (
@@ -98,6 +99,8 @@ const (
 	emergencyModeNone   = "none"
 	emergencyModeFire   = "fire_recall"
 	emergencyModePower  = "power_failure"
+	assumedFloorHeight  = 10
+	highRiseThresholdFt = 120
 )
 
 type waitingCall struct {
@@ -183,6 +186,7 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 		emergencyMode:       emergencyModeNone,
 		fireRecallFloor:     1,
 		powerFailureDone:    make(map[int]bool),
+		fireServiceAccess:   make(map[int]bool),
 	}
 	s.Configure(floors, cars)
 	return s
@@ -202,6 +206,7 @@ func NewTransientSim(floors int, cars int) *Simulation {
 		emergencyMode:       emergencyModeNone,
 		fireRecallFloor:     1,
 		powerFailureDone:    make(map[int]bool),
+		fireServiceAccess:   make(map[int]bool),
 	}
 	s.Configure(floors, cars)
 	return s
@@ -266,6 +271,7 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.fireRecallFloor = 1
 	s.powerFailureActive = 0
 	s.powerFailureDone = make(map[int]bool)
+	s.fireServiceAccess = make(map[int]bool)
 	if reconfiguring {
 		s.completedTrips = nil
 		s.totalCompletedTrips = make(map[int]int)
@@ -276,12 +282,119 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	}
 	s.Zones = append([]Zone(nil), zones...)
 	s.Occupancy = append([]int(nil), occupancy...)
+	s.ensureFireServiceAccessDesignationLocked()
+	if s.isHighRiseConfiguredLocked() && !s.hasFireServiceAccessCarLocked() {
+		s.recordComplianceEventLocked("violation", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "fsae_required_for_highrise",
+			"numFloors":   s.NumFloors,
+		})
+	}
 	s.Logger.Record(s.Tick, "configuration_changed", map[string]interface{}{
 		"numFloors": floors,
 		"numCars":   cars,
 		"zones":     zones,
 		"occupancy": occupancy,
 	})
+}
+
+func (s *Simulation) isHighRiseConfiguredLocked() bool {
+	if s.NumFloors <= 1 {
+		return false
+	}
+	return (s.NumFloors-1)*assumedFloorHeight > highRiseThresholdFt
+}
+
+func (s *Simulation) hasFireServiceAccessCarLocked() bool {
+	for id := range s.fireServiceAccess {
+		if id < 1 || id > len(s.Cars) {
+			continue
+		}
+		if s.Cars[id-1] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Simulation) fireServiceAccessCarIDsLocked() []int {
+	ids := make([]int, 0, len(s.fireServiceAccess))
+	for id := range s.fireServiceAccess {
+		if id < 1 || id > len(s.Cars) {
+			continue
+		}
+		if s.Cars[id-1] != nil {
+			ids = append(ids, id)
+		}
+	}
+	sort.Ints(ids)
+	return ids
+}
+
+func (s *Simulation) ensureFireServiceAccessDesignationLocked() {
+	if s.hasFireServiceAccessCarLocked() {
+		return
+	}
+	for i, car := range s.Cars {
+		if car == nil {
+			continue
+		}
+		if s.fireServiceAccess == nil {
+			s.fireServiceAccess = make(map[int]bool)
+		}
+		s.fireServiceAccess[i+1] = true
+		s.recordComplianceEventLocked("info", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "designated_fsae_car",
+			"carIds":      s.fireServiceAccessCarIDsLocked(),
+		})
+		return
+	}
+}
+
+func (s *Simulation) SetFireServiceAccessCars(carIDs []int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	selected := make(map[int]bool)
+	for _, id := range carIDs {
+		if id < 1 || id > len(s.Cars) || s.Cars[id-1] == nil {
+			return false
+		}
+		selected[id] = true
+	}
+	if s.isHighRiseConfiguredLocked() && len(selected) == 0 {
+		s.recordComplianceEventLocked("violation", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "fsae_required_for_highrise",
+			"numFloors":   s.NumFloors,
+		})
+		return false
+	}
+	s.fireServiceAccess = selected
+	s.recordComplianceEventLocked("info", map[string]interface{}{
+		"requirement": "IBC_403.6.1_3007",
+		"rule":        "designated_fsae_car",
+		"carIds":      s.fireServiceAccessCarIDsLocked(),
+	})
+	return true
+}
+
+func (s *Simulation) isFireServiceAccessCarLocked(id int) bool {
+	if id < 1 || id > len(s.Cars) {
+		return false
+	}
+	return s.fireServiceAccess[id]
+}
+
+func (s *Simulation) recordComplianceEventLocked(status string, details map[string]interface{}) {
+	payload := map[string]interface{}{
+		"status": status,
+	}
+	for key, value := range details {
+		payload[key] = value
+	}
+	s.Logger.Record(s.Tick, "compliance_event", payload)
 }
 
 func (s *Simulation) AdvanceTick() []ArrivalEvent {
@@ -413,6 +526,15 @@ func (s *Simulation) ActivateEmergencyMode(mode string) bool {
 	if mode != emergencyModeFire && mode != emergencyModePower {
 		return false
 	}
+	s.ensureFireServiceAccessDesignationLocked()
+	if mode == emergencyModeFire && s.isHighRiseConfiguredLocked() && !s.hasFireServiceAccessCarLocked() {
+		s.recordComplianceEventLocked("violation", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "fsae_required_for_highrise",
+			"numFloors":   s.NumFloors,
+		})
+		return false
+	}
 
 	s.emergencyMode = mode
 	s.powerFailureActive = 0
@@ -435,6 +557,14 @@ func (s *Simulation) ActivateEmergencyMode(mode string) bool {
 		"mode":  mode,
 		"floor": s.fireRecallFloor,
 	})
+	if mode == emergencyModeFire {
+		s.recordComplianceEventLocked("info", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "recall_to_designated_floor",
+			"floor":       s.fireRecallFloor,
+			"carIds":      s.fireServiceAccessCarIDsLocked(),
+		})
+	}
 	return true
 }
 
@@ -891,6 +1021,13 @@ func (s *Simulation) CallCarDirectional(newFloor int, direction string) bool {
 			"floor":  newFloor,
 			"reason": "new calls are stopped during emergency mode",
 		})
+		if s.currentEmergencyMode() == emergencyModeFire {
+			s.recordComplianceEventLocked("info", map[string]interface{}{
+				"requirement": "IBC_403.6.1_3007",
+				"rule":        "block_normal_calls_in_emergency",
+				"floor":       newFloor,
+			})
+		}
 		return false
 	}
 
@@ -917,6 +1054,64 @@ func (s *Simulation) CallCarDirectional(newFloor int, direction string) bool {
 		s.Logger.Record(s.Tick, "call_rejected", map[string]interface{}{"floor": newFloor, "reason": "no eligible car"})
 		return false
 	}
+	return true
+}
+
+func (s *Simulation) CallFirefighterCar(targetFloor int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.callFirefighterCarLocked(targetFloor)
+}
+
+func (s *Simulation) callFirefighterCarLocked(targetFloor int) bool {
+	if s.currentEmergencyMode() != emergencyModeFire {
+		s.recordComplianceEventLocked("warning", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "firefighter_priority_dispatch",
+			"reason":      "firefighter dispatch is only allowed during fire recall mode",
+			"floor":       targetFloor,
+		})
+		return false
+	}
+	if targetFloor < 1 || s.NumFloors > 0 && targetFloor > s.NumFloors {
+		return false
+	}
+	s.ensureFireServiceAccessDesignationLocked()
+	if !s.hasFireServiceAccessCarLocked() {
+		s.recordComplianceEventLocked("violation", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "fsae_required_for_highrise",
+			"numFloors":   s.NumFloors,
+		})
+		return false
+	}
+
+	car, carID := s.findBestFireServiceAccessCarLocked(targetFloor)
+	if car == nil {
+		s.recordComplianceEventLocked("warning", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "firefighter_priority_dispatch",
+			"reason":      "no eligible designated fire service access elevator",
+			"floor":       targetFloor,
+		})
+		return false
+	}
+
+	instructions := make([]models.ElevatorInstruction, 0, len(car.Queue)+3)
+	instructions = append(instructions, car.Queue...)
+	instructions = append(instructions,
+		models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: targetFloor, Duration: 4, Phase: "firefighter"},
+		models.ElevatorInstruction{NewState: models.DoorsClosing, Floor: targetFloor, Duration: 2, Phase: "firefighter"},
+		models.ElevatorInstruction{NewState: models.Idle, Floor: targetFloor, Duration: 2, Phase: "firefighter"},
+	)
+	car.Queue = normalizeElevatorQueue(instructions, car.CurFloor)
+
+	s.recordComplianceEventLocked("info", map[string]interface{}{
+		"requirement": "IBC_403.6.1_3007",
+		"rule":        "firefighter_priority_dispatch",
+		"carId":       carID,
+		"floor":       targetFloor,
+	})
 	return true
 }
 
@@ -1109,6 +1304,36 @@ func (s *Simulation) findBestCarForDirection(newFloor int, direction string, exc
 		}
 	}
 	return bestCar
+}
+
+func (s *Simulation) findBestFireServiceAccessCarLocked(targetFloor int) (*elevator.Elevator, int) {
+	var bestCar *elevator.Elevator
+	bestCarID := 0
+	bestWeight := 0
+	bestAssignments := 0
+	assignmentsByCar := s.activeAssignmentsByCar()
+
+	for index, car := range s.Cars {
+		id := index + 1
+		if !s.isFireServiceAccessCarLocked(id) {
+			continue
+		}
+		if car == nil || car.OutOfOrder || s.isCarOverloaded(car) {
+			continue
+		}
+		carAssignmentCount := assignmentsByCar[id]
+		weight := s.dispatchWeight(car, targetFloor)
+		if bestCar == nil ||
+			carAssignmentCount < bestAssignments ||
+			(carAssignmentCount == bestAssignments && weight < bestWeight) {
+			bestCar = car
+			bestWeight = weight
+			bestAssignments = carAssignmentCount
+			bestCarID = id
+		}
+	}
+
+	return bestCar, bestCarID
 }
 
 func (s *Simulation) dispatchWeight(car *elevator.Elevator, newFloor int) int {

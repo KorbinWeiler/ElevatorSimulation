@@ -1474,3 +1474,85 @@ func TestClearEmergencyModeResetsCarsToIdle(t *testing.T) {
 		t.Fatalf("queue len = %d, want 0", len(car.Queue))
 	}
 }
+
+func TestHighRiseRequiresFireServiceAccessDesignation(t *testing.T) {
+	s := NewTransientSim(14, 2)
+
+	if !s.SetFireServiceAccessCars([]int{2}) {
+		t.Fatal("expected valid designated FSAE car")
+	}
+	if s.SetFireServiceAccessCars(nil) {
+		t.Fatal("expected high-rise config to reject removing all FSAE designations")
+	}
+}
+
+func TestFirefighterDispatchUsesDesignatedCarDuringFireRecall(t *testing.T) {
+	first := &elevator.Elevator{CurFloor: 5, State: models.Idle, RatedLoad: 10}
+	second := &elevator.Elevator{CurFloor: 2, State: models.Idle, RatedLoad: 10}
+	s := &Simulation{
+		Cars:              []*elevator.Elevator{first, second},
+		NumFloors:         14,
+		AutoMode:          false,
+		Logger:            &logger.Logger{},
+		fireServiceAccess: map[int]bool{2: true},
+	}
+
+	if !s.ActivateEmergencyMode("fire_recall") {
+		t.Fatal("expected fire recall mode activation")
+	}
+	if s.CallCarDirectional(6, "up") {
+		t.Fatal("normal calls should remain blocked in fire recall mode")
+	}
+	if !s.CallFirefighterCar(9) {
+		t.Fatal("expected firefighter call to be accepted during fire recall mode")
+	}
+
+	if len(first.Queue) != 0 {
+		t.Fatalf("non-designated car queue len = %d, want 0", len(first.Queue))
+	}
+	foundFirefighterInstruction := false
+	for _, instruction := range second.Queue {
+		if instruction.Phase == "firefighter" && instruction.Floor == 9 {
+			foundFirefighterInstruction = true
+			break
+		}
+	}
+	if !foundFirefighterInstruction {
+		t.Fatalf("designated car queue missing firefighter route: %+v", second.Queue)
+	}
+}
+
+func TestComplianceEventLoggedForBlockedManualCallInFireRecall(t *testing.T) {
+	s := &Simulation{
+		Cars:              []*elevator.Elevator{{CurFloor: 3, State: models.Idle, RatedLoad: 10}},
+		NumFloors:         14,
+		AutoMode:          false,
+		Logger:            &logger.Logger{},
+		fireServiceAccess: map[int]bool{1: true},
+	}
+
+	if !s.ActivateEmergencyMode("fire_recall") {
+		t.Fatal("expected fire recall mode activation")
+	}
+	if s.CallCarDirectional(8, "up") {
+		t.Fatal("manual call should be rejected in fire recall mode")
+	}
+
+	foundComplianceEvent := false
+	for _, event := range s.Events() {
+		if event.Type != "compliance_event" {
+			continue
+		}
+		payload, ok := event.Data.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if payload["rule"] == "block_normal_calls_in_emergency" {
+			foundComplianceEvent = true
+			break
+		}
+	}
+	if !foundComplianceEvent {
+		t.Fatal("expected compliance_event for blocked manual call during fire recall")
+	}
+}

@@ -202,6 +202,31 @@ function App() {
     }
   }
 
+  const updateEmergencyMode = async (mode) => {
+    try {
+      setApiError('')
+      const payload = {
+        mode,
+        fireRecallFloor: Math.max(1, Math.min(floors, Number(fireRecallFloor) || 1)),
+      }
+      const response = await fetch('/api/emergency', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!response.ok) {
+        const message = await response.text()
+        throw new Error(message || `Failed to update emergency mode (${response.status})`)
+      }
+      const snapshot = await response.json()
+      setCars(mapCarStates(snapshot.cars))
+      setEmergencyMode(snapshot.emergencyMode ?? 'none')
+      setFireRecallFloor(snapshot.fireRecallFloor ?? 1)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to update emergency mode')
+    }
+  }
+
   const toggleCarOutOfOrder = async (carId, nextOutOfOrder) => {
     try {
       setApiError('')
@@ -213,31 +238,6 @@ function App() {
       if (!response.ok) {
         const message = await response.text()
         throw new Error(message || `Failed to update elevator ${carId}`)
-      }
-
-      const updateEmergencyMode = async (mode) => {
-        try {
-          setApiError('')
-          const payload = {
-            mode,
-            fireRecallFloor: Math.max(1, Math.min(floors, Number(fireRecallFloor) || 1)),
-          }
-          const response = await fetch('/api/emergency', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          })
-          if (!response.ok) {
-            const message = await response.text()
-            throw new Error(message || `Failed to update emergency mode (${response.status})`)
-          }
-          const snapshot = await response.json()
-          setCars(mapCarStates(snapshot.cars))
-          setEmergencyMode(snapshot.emergencyMode ?? 'none')
-          setFireRecallFloor(snapshot.fireRecallFloor ?? 1)
-        } catch (error) {
-          setApiError(error instanceof Error ? error.message : 'Failed to update emergency mode')
-        }
       }
       const snapshot = await response.json()
       setCars(mapCarStates(snapshot.cars))
