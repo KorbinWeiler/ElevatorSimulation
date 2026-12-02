@@ -15,11 +15,74 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  gap: 12px;
   padding: clamp(24px, 2vw, 38px) clamp(24px, 2vw, 38px) 24px;
   border-right: 1px solid #d9ddd4;
   background: #fafbf7;
   overflow-y: auto;
   font-size: clamp(13px, .82vw, 17px);
+}
+
+.control-panel-header { padding-bottom: 4px; }
+
+.control-sections {
+  display: grid;
+  gap: 10px;
+}
+
+.control-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #dde1d7;
+  border-radius: 10px;
+  background: white;
+}
+
+.control-card-title {
+  margin: 0;
+  color: #4f554b;
+  font-size: clamp(11px, .74vw, 14px);
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.collapsible-card {
+  gap: 0;
+}
+
+.collapsible-card > summary {
+  list-style: none;
+  cursor: pointer;
+  position: relative;
+  padding-right: 20px;
+}
+
+.collapsible-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.collapsible-card > summary::after {
+  content: "▾";
+  position: absolute;
+  right: 0;
+  top: 0;
+  color: #8a9085;
+  font-size: 13px;
+  line-height: 1;
+  transform: rotate(-90deg);
+  transition: transform 140ms ease;
+}
+
+.collapsible-card[open] > summary::after {
+  transform: rotate(0deg);
+}
+
+.collapsible-content {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .eyebrow {
@@ -40,10 +103,10 @@
 
 .config-form {
   display: grid;
-  gap: 12px;
-  margin-top: auto;
-  padding: 18px 0;
-  border-top: 1px solid #dde1d7;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  border-top: 0;
 }
 
 .config-form label {
@@ -121,11 +184,6 @@
 .mode-controls {
   display: grid;
   gap: 10px;
-  margin-bottom: 12px;
-  padding: 12px;
-  border: 1px solid #dde1d7;
-  border-radius: 8px;
-  background: white;
 }
 
 .mode-toggle {
@@ -227,11 +285,6 @@
 .traffic-controls {
   display: grid;
   gap: 7px;
-  margin-bottom: 12px;
-  padding: 12px;
-  border: 1px solid #dde1d7;
-  border-radius: 8px;
-  background: white;
   color: #62675d;
   font-size: clamp(12px, .8vw, 16px);
   font-weight: 800;
@@ -256,11 +309,6 @@
 .speed-controls {
   display: grid;
   gap: 8px;
-  margin-bottom: 12px;
-  padding: 12px;
-  border: 1px solid #dde1d7;
-  border-radius: 8px;
-  background: white;
   color: #62675d;
   font-size: clamp(12px, .8vw, 16px);
   font-weight: 800;
@@ -295,8 +343,6 @@
 .safety-controls {
   display: grid;
   gap: 7px;
-  margin-bottom: 12px;
-  padding: 12px;
   border: 1px solid #e2b3a8;
   border-radius: 8px;
   background: #fffaf8;
@@ -341,8 +387,6 @@
 .emergency-controls {
   display: grid;
   gap: 7px;
-  margin-bottom: 12px;
-  padding: 12px;
   border: 1px solid #d2b48a;
   border-radius: 8px;
   background: #fffdf6;
@@ -394,11 +438,6 @@
 .compare-controls {
   display: grid;
   gap: 8px;
-  margin-bottom: 12px;
-  padding: 12px;
-  border: 1px solid #dde1d7;
-  border-radius: 8px;
-  background: white;
   color: #62675d;
 }
 
@@ -482,6 +521,12 @@
   border-radius: 8px;
   background: white;
   font-size: clamp(12px, .8vw, 16px);
+}
+
+.panel-footer {
+  display: grid;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 .status-card div { display: flex; align-items: center; gap: 7px; }
@@ -894,6 +939,91 @@
   .control-panel h1 { font-size: 34px; }
   .config-form { gap: 7px; padding: 10px 0; }
   .visualization { grid-template-rows: 64px 54px 1fr; padding-top: 15px; }
+}
+
+@media (min-width: 1183px) and (min-height: 796px) {
+  .control-panel {
+    font-size: 18px;
+  }
+
+  .control-card-title {
+    font-size: 15px;
+  }
+
+  .config-form label,
+  .mode-toggle > span:first-child,
+  .traffic-controls,
+  .speed-controls,
+  .safety-controls,
+  .emergency-controls,
+  .status-card {
+    font-size: 17px;
+  }
+
+  .mode-toggle small,
+  .traffic-controls small,
+  .safety-controls small,
+  .emergency-controls small {
+    font-size: 14px;
+  }
+
+  .apply-button,
+  .run-button {
+    font-size: 17px;
+  }
+
+  .compare-header button,
+  .compare-scenario > button,
+  .safety-controls button,
+  .emergency-controls button {
+    font-size: 13px;
+  }
+
+  .active-safety-status {
+    font-size: 13px;
+  }
+
+  .metrics span,
+  .aggregate-metrics span,
+  .car-metrics span {
+    font-size: 12px;
+  }
+
+  .floor-call {
+    font-size: 10px;
+  }
+
+  .floor-meta small {
+    font-size: 8px;
+  }
+
+  .direction-buttons button {
+    font-size: 8px;
+  }
+
+  .shaft-status-button {
+    font-size: 9px;
+  }
+
+  .shaft-out-of-order-banner {
+    font-size: 10px;
+  }
+
+  .car-top {
+    font-size: 8px;
+  }
+
+  .floor-indicator {
+    font: 800 9px/18px monospace;
+  }
+
+  .car-error-badge {
+    font: 900 10px/12px sans-serif;
+  }
+
+  .load-indicator {
+    font: 800 8px/12px monospace;
+  }
 }
 
 @media (min-width: 1600px) {

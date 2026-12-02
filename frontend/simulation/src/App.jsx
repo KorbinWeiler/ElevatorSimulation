@@ -528,294 +528,303 @@ function App() {
   return (
     <main className="app-shell">
       <aside className="control-panel">
-        <div>
+        <div className="control-panel-header">
           <p className="eyebrow">SYSTEM 01</p>
           <h1>Elevator<br />Control</h1>
         </div>
-
-        <form className="config-form" onSubmit={applyConfiguration}>
-          <label>
-            <span>Elevator cars</span>
-            <input name="cars" type="number" min="1" max="8" defaultValue={carCount} />
-          </label>
-          <label>
-            <span>Floors</span>
-            <input
-              name="floors"
-              type="number"
-              min="2"
-              value={draftFloors}
-              onChange={(event) => resizeFloorConfig(event.target.value)}
-            />
-          </label>
-          <details className="building-config">
-            <summary>Zones & occupancy</summary>
-            <div className="zone-helper">
-              <label>
-                <span>Auto-create zones</span>
-                <input
-                  type="number"
-                  min="1"
-                  max={draftFloors}
-                  value={zoneCount}
-                  onChange={(event) => setZoneCount(Number(event.target.value))}
-                />
-              </label>
-              <button type="button" onClick={generateZones}>Generate ranges</button>
-            </div>
-
-            <div className="zone-list">
-              {zones.map((zone, index) => (
-                <div className="zone-row" key={`${index}-${zone.startFloor}`}>
+        <div className="control-sections">
+          <form className="config-form control-card" onSubmit={applyConfiguration}>
+            <h3 className="control-card-title">Building setup</h3>
+            <label>
+              <span>Elevator cars</span>
+              <input name="cars" type="number" min="1" max="8" defaultValue={carCount} />
+            </label>
+            <label>
+              <span>Floors</span>
+              <input
+                name="floors"
+                type="number"
+                min="2"
+                value={draftFloors}
+                onChange={(event) => resizeFloorConfig(event.target.value)}
+              />
+            </label>
+            <details className="building-config">
+              <summary>Zones & occupancy</summary>
+              <div className="zone-helper">
+                <label>
+                  <span>Auto-create zones</span>
                   <input
-                    aria-label={`Zone ${index + 1} name`}
-                    value={zone.name}
-                    onChange={(event) => updateZone(index, 'name', event.target.value)}
-                  />
-                  <input
-                    aria-label={`Zone ${index + 1} start floor`}
                     type="number"
                     min="1"
                     max={draftFloors}
-                    value={zone.startFloor}
-                    onChange={(event) => updateZone(index, 'startFloor', Number(event.target.value))}
-                  />
-                  <span>–</span>
-                  <input
-                    aria-label={`Zone ${index + 1} end floor`}
-                    type="number"
-                    min="1"
-                    max={draftFloors}
-                    value={zone.endFloor}
-                    onChange={(event) => updateZone(index, 'endFloor', Number(event.target.value))}
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="occupancy-list">
-              <p>People per floor</p>
-              {occupancy.map((people, index) => (
-                <label key={index}>
-                  <span>Floor {index + 1}</span>
-                  <input
-                    type="number"
-                    min="0"
-                    value={people}
-                    onChange={(event) => setOccupancy((current) => current.map((value, floorIndex) =>
-                      floorIndex === index ? Math.max(0, Number(event.target.value)) : value))}
+                    value={zoneCount}
+                    onChange={(event) => setZoneCount(Number(event.target.value))}
                   />
                 </label>
+                <button type="button" onClick={generateZones}>Generate ranges</button>
+              </div>
+
+              <div className="zone-list">
+                {zones.map((zone, index) => (
+                  <div className="zone-row" key={`${index}-${zone.startFloor}`}>
+                    <input
+                      aria-label={`Zone ${index + 1} name`}
+                      value={zone.name}
+                      onChange={(event) => updateZone(index, 'name', event.target.value)}
+                    />
+                    <input
+                      aria-label={`Zone ${index + 1} start floor`}
+                      type="number"
+                      min="1"
+                      max={draftFloors}
+                      value={zone.startFloor}
+                      onChange={(event) => updateZone(index, 'startFloor', Number(event.target.value))}
+                    />
+                    <span>–</span>
+                    <input
+                      aria-label={`Zone ${index + 1} end floor`}
+                      type="number"
+                      min="1"
+                      max={draftFloors}
+                      value={zone.endFloor}
+                      onChange={(event) => updateZone(index, 'endFloor', Number(event.target.value))}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="occupancy-list">
+                <p>People per floor</p>
+                {occupancy.map((people, index) => (
+                  <label key={index}>
+                    <span>Floor {index + 1}</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={people}
+                      onChange={(event) => setOccupancy((current) => current.map((value, floorIndex) =>
+                        floorIndex === index ? Math.max(0, Number(event.target.value)) : value))}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
+
+            <button className="apply-button" type="submit">Apply layout</button>
+          </form>
+
+          <div className="mode-controls control-card">
+            <h3 className="control-card-title">Traffic control</h3>
+            <label className="mode-toggle">
+              <span>
+                <strong>Auto mode</strong>
+                <small>{autoMode ? 'Calls generated automatically' : 'Manual call buttons enabled'}</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={autoMode}
+                onChange={(event) => updateMode(event.target.checked)}
+              />
+              <span className="toggle-track" aria-hidden="true"><span /></span>
+            </label>
+          </div>
+
+          <div className="traffic-controls control-card">
+            <label htmlFor="traffic-mode">Traffic model</label>
+            <select
+              id="traffic-mode"
+              value={trafficMode}
+              onChange={(event) => updateTrafficMode(event.target.value)}
+            >
+              <option value="random">Complete Random</option>
+              <option value="up_peak">Morning Up-Peak</option>
+              <option value="lunch">Lunch</option>
+              <option value="down_peak">Evening Down-Peak</option>
+              <option value="daily">Daily Cycle</option>
+            </select>
+            {trafficMode === 'daily' && <small>10 simulated minutes per phase</small>}
+          </div>
+
+          <div className="speed-controls control-card">
+            <span>Simulation speed</span>
+            <div className="speed-options" aria-label="Simulation speed">
+              {[0.25, 0.5, 1, 2, 5].map((option) => (
+                <button
+                  type="button"
+                  key={option}
+                  className={speed === option ? 'selected' : ''}
+                  aria-pressed={speed === option}
+                  onClick={() => updateSpeed(option)}
+                >
+                  {option}x
+                </button>
               ))}
+            </div>
+          </div>
+
+          <details className="safety-controls control-card collapsible-card">
+            <summary className="control-card-title">Safety triggers</summary>
+            <div className="collapsible-content">
+              <small>Apply to the next car that stops</small>
+              <button
+                type="button"
+                className={queuedDoorTrigger ? 'queued' : ''}
+                onClick={() => triggerSafetyEvent('door-obstruction')}
+                aria-pressed={queuedDoorTrigger}
+              >
+                {queuedDoorTrigger ? 'Door obstruction queued' : 'Trigger door obstruction'}
+              </button>
+              {cars.some((car) => car.lastError === 'door_obstruction') && (
+                <span className="active-safety-status">Door obstruction active</span>
+              )}
+              <button
+                type="button"
+                className={queuedOverloadTrigger ? 'queued' : ''}
+                onClick={() => triggerSafetyEvent('overload')}
+                aria-pressed={queuedOverloadTrigger}
+              >
+                {queuedOverloadTrigger ? 'Overload queued' : 'Trigger overload'}
+              </button>
+              {cars.some((car) => car.overloaded || car.lastError === 'overloaded') && (
+                <span className="active-safety-status">Overload active</span>
+              )}
             </div>
           </details>
 
-          <button className="apply-button" type="submit">Apply layout</button>
-        </form>
-
-        <div className="mode-controls">
-          <label className="mode-toggle">
-            <span>
-              <strong>Auto mode</strong>
-              <small>{autoMode ? 'Calls generated automatically' : 'Manual call buttons enabled'}</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={autoMode}
-              onChange={(event) => updateMode(event.target.checked)}
-            />
-            <span className="toggle-track" aria-hidden="true"><span /></span>
-          </label>
-
-        </div>
-
-        <div className="traffic-controls">
-          <label htmlFor="traffic-mode">Traffic model</label>
-          <select
-            id="traffic-mode"
-            value={trafficMode}
-            onChange={(event) => updateTrafficMode(event.target.value)}
-          >
-            <option value="random">Complete Random</option>
-            <option value="up_peak">Morning Up-Peak</option>
-            <option value="lunch">Lunch</option>
-            <option value="down_peak">Evening Down-Peak</option>
-            <option value="daily">Daily Cycle</option>
-          </select>
-          {trafficMode === 'daily' && <small>10 simulated minutes per phase</small>}
-        </div>
-
-        <div className="speed-controls">
-          <span>Simulation speed</span>
-          <div className="speed-options" aria-label="Simulation speed">
-            {[0.25, 0.5, 1, 2, 5].map((option) => (
+          <details className="emergency-controls control-card collapsible-card">
+            <summary className="control-card-title">Emergency modes</summary>
+            <div className="collapsible-content">
+              <small>Manual only · last activated mode wins</small>
+              <label>
+                <span>Fire recall floor</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={floors}
+                  value={fireRecallFloor}
+                  onChange={(event) => setFireRecallFloor(Math.max(1, Math.min(floors, Number(event.target.value) || 1)))}
+                />
+              </label>
               <button
                 type="button"
-                key={option}
-                className={speed === option ? 'selected' : ''}
-                aria-pressed={speed === option}
-                onClick={() => updateSpeed(option)}
+                className={emergencyMode === 'fire_recall' ? 'active' : ''}
+                onClick={() => updateEmergencyMode(emergencyMode === 'fire_recall' ? 'none' : 'fire_recall')}
               >
-                {option}x
+                {emergencyMode === 'fire_recall' ? 'Clear fire recall' : 'Activate fire recall'}
               </button>
-            ))}
-          </div>
+              <button
+                type="button"
+                className={emergencyMode === 'power_failure' ? 'active' : ''}
+                onClick={() => updateEmergencyMode(emergencyMode === 'power_failure' ? 'none' : 'power_failure')}
+              >
+                {emergencyMode === 'power_failure' ? 'Clear power failure' : 'Activate power failure'}
+              </button>
+              {emergencyMode !== 'none' && (
+                <span className="active-safety-status">
+                  Active mode: {emergencyMode === 'fire_recall' ? `Fire recall (floor ${fireRecallFloor})` : 'Power failure'}
+                </span>
+              )}
+            </div>
+          </details>
+
+          <details className="compare-controls control-card collapsible-card">
+            <summary className="control-card-title">Configuration compare</summary>
+            <div className="collapsible-content">
+              <div className="compare-header">
+                <button type="button" onClick={addComparisonScenario}>Add scenario</button>
+              </div>
+              <label>
+                <span>Run until completed trips</span>
+                <input
+                  type="number"
+                  min="1"
+                  value={comparisonTargetTrips}
+                  onChange={(event) => setComparisonTargetTrips(Math.max(1, Number(event.target.value) || 1))}
+                />
+              </label>
+
+              <div className="compare-scenarios">
+                {comparisonScenarios.map((scenario, index) => (
+                  <details key={index} open className="compare-scenario">
+                    <summary>{scenario.name || `Scenario ${index + 1}`}</summary>
+                    <label>
+                      <span>Name</span>
+                      <input
+                        type="text"
+                        value={scenario.name}
+                        onChange={(event) => updateComparisonScenario(index, 'name', event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span>Cars</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="8"
+                        value={scenario.numCars}
+                        onChange={(event) => updateComparisonScenario(index, 'numCars', event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span>Floors</span>
+                      <input
+                        type="number"
+                        min="2"
+                        value={scenario.numFloors}
+                        onChange={(event) => updateComparisonScenario(index, 'numFloors', event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span>Zones JSON</span>
+                      <textarea
+                        value={scenario.zonesText}
+                        onChange={(event) => updateComparisonScenario(index, 'zonesText', event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      <span>Occupancy JSON</span>
+                      <textarea
+                        value={scenario.occupancyText}
+                        onChange={(event) => updateComparisonScenario(index, 'occupancyText', event.target.value)}
+                      />
+                    </label>
+                    {comparisonScenarios.length > 2 && (
+                      <button type="button" onClick={() => removeComparisonScenario(index)}>Remove</button>
+                    )}
+                  </details>
+                ))}
+              </div>
+
+              <button type="button" className="apply-button" onClick={runComparison} disabled={comparing}>
+                {comparing ? 'Comparing…' : 'Run comparison'}
+              </button>
+              {comparisonResults.length > 0 && (
+                <button type="button" className="run-button" onClick={() => setComparisonModalOpen(true)}>
+                  View last comparison
+                </button>
+              )}
+            </div>
+          </details>
         </div>
 
-        <div className="safety-controls">
-          <span>Safety event triggers</span>
-          <small>Apply to the next car that stops</small>
-          <button
-            type="button"
-            className={queuedDoorTrigger ? 'queued' : ''}
-            onClick={() => triggerSafetyEvent('door-obstruction')}
-            aria-pressed={queuedDoorTrigger}
-          >
-            {queuedDoorTrigger ? 'Door obstruction queued' : 'Trigger door obstruction'}
-          </button>
-          {cars.some((car) => car.lastError === 'door_obstruction') && (
-            <span className="active-safety-status">Door obstruction active</span>
-          )}
-          <button
-            type="button"
-            className={queuedOverloadTrigger ? 'queued' : ''}
-            onClick={() => triggerSafetyEvent('overload')}
-            aria-pressed={queuedOverloadTrigger}
-          >
-            {queuedOverloadTrigger ? 'Overload queued' : 'Trigger overload'}
-          </button>
-          {cars.some((car) => car.overloaded || car.lastError === 'overloaded') && (
-            <span className="active-safety-status">Overload active</span>
-          )}
-        </div>
-
-        <div className="emergency-controls">
-          <span>Emergency modes</span>
-          <small>Manual only · last activated mode wins</small>
-          <label>
-            <span>Fire recall floor</span>
-            <input
-              type="number"
-              min="1"
-              max={floors}
-              value={fireRecallFloor}
-              onChange={(event) => setFireRecallFloor(Math.max(1, Math.min(floors, Number(event.target.value) || 1)))}
-            />
-          </label>
-          <button
-            type="button"
-            className={emergencyMode === 'fire_recall' ? 'active' : ''}
-            onClick={() => updateEmergencyMode(emergencyMode === 'fire_recall' ? 'none' : 'fire_recall')}
-          >
-            {emergencyMode === 'fire_recall' ? 'Clear fire recall' : 'Activate fire recall'}
-          </button>
-          <button
-            type="button"
-            className={emergencyMode === 'power_failure' ? 'active' : ''}
-            onClick={() => updateEmergencyMode(emergencyMode === 'power_failure' ? 'none' : 'power_failure')}
-          >
-            {emergencyMode === 'power_failure' ? 'Clear power failure' : 'Activate power failure'}
-          </button>
-          {emergencyMode !== 'none' && (
-            <span className="active-safety-status">
-              Active mode: {emergencyMode === 'fire_recall' ? `Fire recall (floor ${fireRecallFloor})` : 'Power failure'}
-            </span>
-          )}
-        </div>
-
-        <section className="compare-controls">
-          <div className="compare-header">
-            <strong>Configuration compare</strong>
-            <button type="button" onClick={addComparisonScenario}>Add scenario</button>
+        <div className="panel-footer">
+          <div className="status-card">
+            <div>
+              <span className={`status-dot ${running ? 'active' : ''}`} />
+              <span>{running ? 'Backend connected' : 'Backend disconnected'}</span>
+            </div>
+            <strong>{pendingCalls.length} calls</strong>
+            {apiError && <small>{apiError}</small>}
           </div>
-          <label>
-            <span>Run until completed trips</span>
-            <input
-              type="number"
-              min="1"
-              value={comparisonTargetTrips}
-              onChange={(event) => setComparisonTargetTrips(Math.max(1, Number(event.target.value) || 1))}
-            />
-          </label>
-
-          <div className="compare-scenarios">
-            {comparisonScenarios.map((scenario, index) => (
-              <details key={index} open className="compare-scenario">
-                <summary>{scenario.name || `Scenario ${index + 1}`}</summary>
-                <label>
-                  <span>Name</span>
-                  <input
-                    type="text"
-                    value={scenario.name}
-                    onChange={(event) => updateComparisonScenario(index, 'name', event.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>Cars</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="8"
-                    value={scenario.numCars}
-                    onChange={(event) => updateComparisonScenario(index, 'numCars', event.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>Floors</span>
-                  <input
-                    type="number"
-                    min="2"
-                    value={scenario.numFloors}
-                    onChange={(event) => updateComparisonScenario(index, 'numFloors', event.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>Zones JSON</span>
-                  <textarea
-                    value={scenario.zonesText}
-                    onChange={(event) => updateComparisonScenario(index, 'zonesText', event.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>Occupancy JSON</span>
-                  <textarea
-                    value={scenario.occupancyText}
-                    onChange={(event) => updateComparisonScenario(index, 'occupancyText', event.target.value)}
-                  />
-                </label>
-                {comparisonScenarios.length > 2 && (
-                  <button type="button" onClick={() => removeComparisonScenario(index)}>Remove</button>
-                )}
-              </details>
-            ))}
-          </div>
-
-          <button type="button" className="apply-button" onClick={runComparison} disabled={comparing}>
-            {comparing ? 'Comparing…' : 'Run comparison'}
+          <button
+            className="run-button"
+            type="button"
+            onClick={() => setShouldConnect((value) => !value)}
+          >
+            {shouldConnect ? 'Disconnect' : 'Reconnect'}
           </button>
-          {comparisonResults.length > 0 && (
-            <button type="button" className="run-button" onClick={() => setComparisonModalOpen(true)}>
-              View last comparison
-            </button>
-          )}
-        </section>
-
-        <div className="status-card">
-          <div>
-            <span className={`status-dot ${running ? 'active' : ''}`} />
-            <span>{running ? 'Backend connected' : 'Backend disconnected'}</span>
-          </div>
-          <strong>{pendingCalls.length} calls</strong>
-          {apiError && <small>{apiError}</small>}
         </div>
-
-        <button
-          className="run-button"
-          type="button"
-          onClick={() => setShouldConnect((value) => !value)}
-        >
-          {shouldConnect ? 'Disconnect' : 'Reconnect'}
-        </button>
       </aside>
 
       <section className="visualization" aria-label="Elevator simulation">
