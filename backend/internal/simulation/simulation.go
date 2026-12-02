@@ -89,6 +89,7 @@ type Simulation struct {
 	fireRecallFloor     int
 	powerFailureActive  int
 	powerFailureDone    map[int]bool
+	powerFailureStandby int
 	fireServiceAccess   map[int]bool
 }
 
@@ -271,6 +272,7 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.fireRecallFloor = 1
 	s.powerFailureActive = 0
 	s.powerFailureDone = make(map[int]bool)
+	s.powerFailureStandby = 0
 	s.fireServiceAccess = make(map[int]bool)
 	if reconfiguring {
 		s.completedTrips = nil
@@ -539,6 +541,7 @@ func (s *Simulation) ActivateEmergencyMode(mode string) bool {
 	s.emergencyMode = mode
 	s.powerFailureActive = 0
 	s.powerFailureDone = make(map[int]bool)
+	s.powerFailureStandby = 0
 	s.waitingCalls = nil
 	s.pendingTrips = nil
 	s.nextDoorObstruction = false
@@ -578,6 +581,7 @@ func (s *Simulation) ClearEmergencyMode() {
 	s.emergencyMode = emergencyModeNone
 	s.powerFailureActive = 0
 	s.powerFailureDone = make(map[int]bool)
+	s.powerFailureStandby = 0
 	for _, car := range s.Cars {
 		if car == nil {
 			continue
@@ -616,8 +620,19 @@ func (s *Simulation) advancePowerFailureTick() {
 	if s.powerFailureDone == nil {
 		s.powerFailureDone = make(map[int]bool)
 	}
+	if s.powerFailureStandby == 0 {
+		s.powerFailureStandby = s.selectPowerFailureStandbyCarLocked()
+		if s.powerFailureStandby != 0 {
+			s.recordComplianceEventLocked("info", map[string]interface{}{
+				"requirement": "IBC_3003.1.3_3007.8",
+				"rule":        "standby_power_operable_car",
+				"carId":       s.powerFailureStandby,
+			})
+		}
+	}
+	landingFloor := s.powerFailureLandingFloorLocked()
 	if s.powerFailureActive == 0 {
-		s.powerFailureActive = s.nextPowerFailureCar()
+		s.powerFailureActive = s.nextPowerFailureCar(landingFloor)
 	}
 	for index, car := range s.Cars {
 		if car == nil {
@@ -625,7 +640,11 @@ func (s *Simulation) advancePowerFailureTick() {
 		}
 		carID := index + 1
 		if s.powerFailureDone[carID] {
-			s.holdCarDoorsOpen(car, 1, "power_failure")
+			if carID == s.powerFailureStandby {
+				s.advancePowerFailureStandbyCar(car, landingFloor)
+				continue
+			}
+			s.holdCarDoorsOpen(car, landingFloor, "power_failure")
 			continue
 		}
 		if carID != s.powerFailureActive {
@@ -634,15 +653,20 @@ func (s *Simulation) advancePowerFailureTick() {
 			car.Counter = 0
 			continue
 		}
-		s.advanceCarToRecallFloor(car, 1, "power_failure")
-		if car.CurFloor == 1 && car.State == models.DoorsOpening {
+		s.advanceCarToRecallFloor(car, landingFloor, "power_failure")
+		if car.CurFloor == landingFloor && car.State == models.DoorsOpening {
 			s.powerFailureDone[carID] = true
+			if carID == s.powerFailureStandby {
+				car.State = models.Idle
+				car.Counter = 0
+				car.Queue = nil
+			}
 			s.powerFailureActive = 0
 		}
 	}
 }
 
-func (s *Simulation) nextPowerFailureCar() int {
+func (s *Simulation) nextPowerFailureCar(landingFloor int) int {
 	for index, car := range s.Cars {
 		if car == nil {
 			continue
@@ -651,14 +675,75 @@ func (s *Simulation) nextPowerFailureCar() int {
 		if s.powerFailureDone[carID] {
 			continue
 		}
-		if car.CurFloor == 1 {
+		if car.CurFloor == landingFloor {
 			s.powerFailureDone[carID] = true
-			s.holdCarDoorsOpen(car, 1, "power_failure")
+			if carID == s.powerFailureStandby {
+				car.State = models.Idle
+				car.Counter = 0
+				car.Queue = nil
+			} else {
+				s.holdCarDoorsOpen(car, landingFloor, "power_failure")
+			}
 			continue
 		}
 		return carID
 	}
 	return 0
+}
+
+func (s *Simulation) powerFailureLandingFloorLocked() int {
+	if s.fireRecallFloor >= 1 && s.fireRecallFloor <= s.NumFloors {
+		return s.fireRecallFloor
+	}
+	return 1
+}
+
+func (s *Simulation) selectPowerFailureStandbyCarLocked() int {
+	for _, carID := range s.fireServiceAccessCarIDsLocked() {
+		car := s.Cars[carID-1]
+		if car == nil || car.OutOfOrder || s.isCarOverloaded(car) {
+			continue
+		}
+		return carID
+	}
+	for index, car := range s.Cars {
+		if car == nil || car.OutOfOrder || s.isCarOverloaded(car) {
+			continue
+		}
+		return index + 1
+	}
+	return 0
+}
+
+func (s *Simulation) advancePowerFailureStandbyCar(car *elevator.Elevator, landingFloor int) {
+	if car == nil {
+		return
+	}
+	if len(car.Queue) == 0 {
+		if car.CurFloor == landingFloor {
+			car.State = models.Idle
+			car.Counter = 0
+			return
+		}
+		s.advanceCarToRecallFloor(car, landingFloor, "power_failure")
+		return
+	}
+
+	prevFloor := car.CurFloor
+	prevState := car.State
+	prevCounter := car.Counter
+	car.UpdateElevator()
+	if prevFloor != car.CurFloor || prevState != car.State {
+		s.Logger.Record(s.Tick+1, "car_state_changed", map[string]interface{}{
+			"carId":       carID(s.Cars, car),
+			"fromFloor":   prevFloor,
+			"toFloor":     car.CurFloor,
+			"fromState":   elevatorStateName(prevState),
+			"toState":     elevatorStateName(car.State),
+			"fromCounter": prevCounter,
+			"counter":     car.Counter,
+		})
+	}
 }
 
 func (s *Simulation) advanceCarToRecallFloor(car *elevator.Elevator, targetFloor int, phase string) {
@@ -1064,11 +1149,12 @@ func (s *Simulation) CallFirefighterCar(targetFloor int) bool {
 }
 
 func (s *Simulation) callFirefighterCarLocked(targetFloor int) bool {
-	if s.currentEmergencyMode() != emergencyModeFire {
+	mode := s.currentEmergencyMode()
+	if mode != emergencyModeFire && mode != emergencyModePower {
 		s.recordComplianceEventLocked("warning", map[string]interface{}{
 			"requirement": "IBC_403.6.1_3007",
 			"rule":        "firefighter_priority_dispatch",
-			"reason":      "firefighter dispatch is only allowed during fire recall mode",
+			"reason":      "firefighter dispatch is only allowed during fire recall or emergency power modes",
 			"floor":       targetFloor,
 		})
 		return false
@@ -1086,7 +1172,22 @@ func (s *Simulation) callFirefighterCarLocked(targetFloor int) bool {
 		return false
 	}
 
-	car, carID := s.findBestFireServiceAccessCarLocked(targetFloor)
+	var car *elevator.Elevator
+	carID := 0
+	if mode == emergencyModePower {
+		if s.powerFailureStandby == 0 {
+			s.powerFailureStandby = s.selectPowerFailureStandbyCarLocked()
+		}
+		carID = s.powerFailureStandby
+		if carID > 0 && carID <= len(s.Cars) {
+			car = s.Cars[carID-1]
+		}
+		if !s.isFireServiceAccessCarLocked(carID) {
+			car = nil
+		}
+	} else {
+		car, carID = s.findBestFireServiceAccessCarLocked(targetFloor)
+	}
 	if car == nil {
 		s.recordComplianceEventLocked("warning", map[string]interface{}{
 			"requirement": "IBC_403.6.1_3007",
@@ -1106,12 +1207,21 @@ func (s *Simulation) callFirefighterCarLocked(targetFloor int) bool {
 	)
 	car.Queue = normalizeElevatorQueue(instructions, car.CurFloor)
 
-	s.recordComplianceEventLocked("info", map[string]interface{}{
-		"requirement": "IBC_403.6.1_3007",
-		"rule":        "firefighter_priority_dispatch",
-		"carId":       carID,
-		"floor":       targetFloor,
-	})
+	if mode == emergencyModePower {
+		s.recordComplianceEventLocked("info", map[string]interface{}{
+			"requirement": "IBC_3003.1.3_3007.8",
+			"rule":        "standby_power_operable_car",
+			"carId":       carID,
+			"floor":       targetFloor,
+		})
+	} else {
+		s.recordComplianceEventLocked("info", map[string]interface{}{
+			"requirement": "IBC_403.6.1_3007",
+			"rule":        "firefighter_priority_dispatch",
+			"carId":       carID,
+			"floor":       targetFloor,
+		})
+	}
 	return true
 }
 

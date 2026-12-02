@@ -13,6 +13,7 @@ Run the backend from [backend/main.go](backend/main.go). It starts an HTTP serve
   - Power failure: `{ "mode": "power_failure" }`
   - Clear active mode: `{ "mode": "none" }`
   - In fire recall mode, normal hall calls are blocked and the simulator reserves designated fire-service-access car assignments for firefighter-priority dispatch logic.
+  - In power failure mode, cars transfer in sequence to the designated landing (`fireRecallFloor`), non-standby cars stay parked with doors open, and one designated fire-service-access car remains operable on standby power.
 - `GET /api/log` returns the backend event log, including each event's simulation tick and `simulationTime` formatted as `HH:MM:SS`.
 - Events are also appended as JSON Lines to `elevator-events.jsonl` in the backend working directory.
 - `GET /api/metrics` returns aggregate and per-car monitoring metrics.

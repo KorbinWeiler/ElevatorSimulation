@@ -1444,6 +1444,48 @@ func TestPowerFailureMovesOneCarAtATime(t *testing.T) {
 	}
 }
 
+func TestPowerFailureUsesDesignatedLandingAndLeavesOneStandbyCarOperable(t *testing.T) {
+	first := &elevator.Elevator{CurFloor: 7, State: models.Idle, RatedLoad: 10}
+	second := &elevator.Elevator{CurFloor: 9, State: models.Idle, RatedLoad: 10}
+	third := &elevator.Elevator{CurFloor: 3, State: models.Idle, RatedLoad: 10}
+	s := &Simulation{
+		Cars:                []*elevator.Elevator{first, second, third},
+		NumFloors:           12,
+		AutoMode:            false,
+		Logger:              &logger.Logger{},
+		fireRecallFloor:     2,
+		fireServiceAccess:   map[int]bool{2: true},
+		powerFailureDone:    make(map[int]bool),
+		powerFailureStandby: 0,
+	}
+
+	if !s.ActivateEmergencyMode("power_failure") {
+		t.Fatal("expected power failure mode activation")
+	}
+	for i := 0; i < 80; i++ {
+		s.AdvanceTick()
+	}
+
+	if first.CurFloor != 2 || second.CurFloor != 2 || third.CurFloor != 2 {
+		t.Fatalf("cars should be recalled to designated landing floor 2, got %d, %d, %d", first.CurFloor, second.CurFloor, third.CurFloor)
+	}
+	if second.State != models.Idle {
+		t.Fatalf("designated standby car state = %v, want idle/operable", second.State)
+	}
+	if first.State != models.DoorsOpening || third.State != models.DoorsOpening {
+		t.Fatalf("non-standby cars should stay parked with doors open, got %v and %v", first.State, third.State)
+	}
+	if !s.CallFirefighterCar(10) {
+		t.Fatal("expected firefighter dispatch to be allowed during emergency power mode")
+	}
+	if len(first.Queue) != 0 || len(third.Queue) != 0 {
+		t.Fatal("only standby car should receive emergency power dispatch")
+	}
+	if len(second.Queue) == 0 {
+		t.Fatal("standby car should receive emergency power dispatch instructions")
+	}
+}
+
 func TestClearEmergencyModeResetsCarsToIdle(t *testing.T) {
 	car := &elevator.Elevator{
 		CurFloor: 4,
