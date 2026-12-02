@@ -1,4 +1,4 @@
-package simulation
+﻿package simulation
 
 import (
 	"encoding/json"
@@ -82,9 +82,6 @@ type Simulation struct {
 	totalCompletedTrips map[int]int
 	peakByCar           map[int]int
 	nextTripID          int
-	demandWindow        int
-	demandFactor        float64
-	pendingAutoCalls    int
 	overloadReassignAge int
 	nextDoorObstruction bool
 	nextOverload        bool
@@ -182,7 +179,6 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 		metricsPath:         metricsPath,
 		peakByCar:           make(map[int]int),
 		totalCompletedTrips: make(map[int]int),
-		demandFactor:        1,
 		overloadReassignAge: defaultOverloadAge,
 		emergencyMode:       emergencyModeNone,
 		fireRecallFloor:     1,
@@ -265,7 +261,6 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.Cars = s.makeCars(cars)
 	s.pendingTrips = nil
 	s.waitingCalls = nil
-	s.pendingAutoCalls = 0
 	s.nextTripID = 0
 	s.emergencyMode = emergencyModeNone
 	s.fireRecallFloor = 1
@@ -949,9 +944,6 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 	s.AutoMode = enabled
 	s.MinAutoCalls = minCalls
 	s.MaxAutoCalls = maxCalls
-	if !enabled {
-		s.pendingAutoCalls = 0
-	}
 	s.Logger.Record(s.Tick, "auto_mode_changed", map[string]interface{}{
 		"enabled":  enabled,
 		"minCalls": minCalls,
@@ -970,9 +962,6 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.TrafficMode = mode
-	s.demandWindow = -1
-	s.demandFactor = 1
-	s.pendingAutoCalls = 0
 	s.Logger.Record(s.Tick, "traffic_mode_changed", map[string]interface{}{
 		"trafficMode": mode,
 	})
@@ -998,39 +987,34 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	defer s.mu.Unlock()
 
 	if !s.AutoMode || s.NumFloors < 1 {
-		s.pendingAutoCalls = 0
 		return nil
 	}
 	if s.waitLoadIsAtLimit() {
 		return nil
 	}
 
-	if s.Tick%5 == 0 {
-		callCount := s.trafficBaseCallCount()
-		callCount = s.burstyCallCount(callCount)
-		if callCount > 0 {
-			s.pendingAutoCalls += callCount
-		}
-	}
-	if s.pendingAutoCalls <= 0 {
+	interval := s.steadyCallInterval()
+	if interval <= 0 || s.Tick%interval != 0 {
 		return nil
 	}
-
-	called := make([]int, 0, 1)
-	excluded := make(map[int]bool, s.pendingAutoCalls)
-	for s.pendingAutoCalls > 0 && len(called) < 1 {
-		floor := s.trafficPickupFloor(excluded)
-		if floor == 0 {
-			s.pendingAutoCalls = 0
-			break
-		}
-		excluded[floor] = true
-		s.pendingAutoCalls--
-		if s.callCarLocked(floor) {
-			called = append(called, floor)
-		}
+	floor := s.trafficPickupFloor(nil)
+	if floor == 0 || !s.callCarLocked(floor) {
+		return nil
 	}
-	return called
+	return []int{floor}
+}
+
+func (s *Simulation) steadyCallInterval() int {
+	switch s.effectiveTrafficMode() {
+	case "low":
+		return 8
+	case "random":
+		return 5
+	case "up_peak", "lunch", "down_peak":
+		return 3
+	default:
+		return 5
+	}
 }
 
 func (s *Simulation) callCarLocked(newFloor int) bool {
@@ -1270,35 +1254,6 @@ func (s *Simulation) trafficBaseCallCount() int {
 	default:
 		return 3
 	}
-}
-
-func (s *Simulation) burstyCallCount(baseCount int) int {
-	if baseCount <= 0 {
-		return 0
-	}
-
-	window := s.Tick / 24
-	if window != s.demandWindow {
-		s.demandWindow = window
-		mode := s.effectiveTrafficMode()
-		switch mode {
-		case "low":
-			s.demandFactor = 0.25 + float64(rand.Intn(26))/100
-		case "up_peak", "lunch", "down_peak":
-			s.demandFactor = 1.25 + float64(rand.Intn(126))/100
-		case "random":
-			s.demandFactor = 1.00 + float64(rand.Intn(151))/100
-		default:
-			s.demandFactor = 1.25 + float64(rand.Intn(126))/100
-		}
-	}
-
-	scaled := int(float64(baseCount) * s.demandFactor)
-	mode := s.effectiveTrafficMode()
-	if scaled < 1 && mode != "low" {
-		scaled = 1
-	}
-	return scaled
 }
 
 func (s *Simulation) directionForAutoCall(pickupFloor int) string {

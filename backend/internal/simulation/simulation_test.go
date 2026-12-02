@@ -254,48 +254,20 @@ func TestDailyTrafficIncludesLowDemandWindows(t *testing.T) {
 	}
 }
 
-func TestPeakTrafficBurstsDoNotDropToZero(t *testing.T) {
+func TestAutoCallCadenceIsSteadyByTrafficMode(t *testing.T) {
 	s := NewSimWithMetrics(8, 3, "")
+
+	s.TrafficMode = "low"
+	if interval := s.steadyCallInterval(); interval != 8 {
+		t.Fatalf("low traffic interval = %d, want 8", interval)
+	}
+	s.TrafficMode = "random"
+	if interval := s.steadyCallInterval(); interval != 5 {
+		t.Fatalf("random traffic interval = %d, want 5", interval)
+	}
 	s.TrafficMode = "up_peak"
-	s.Tick = 24
-
-	for i := 0; i < 20; i++ {
-		if count := s.burstyCallCount(1); count < 1 {
-			t.Fatal("up_peak call count dropped to zero")
-		}
-	}
-}
-
-func TestRandomTrafficCanVaryCallCount(t *testing.T) {
-	s := NewSimWithMetrics(8, 3, "")
-	s.TrafficMode = "random"
-
-	observed := make(map[int]bool)
-	for i := 0; i < 40; i++ {
-		s.Tick = i * 24
-		s.demandWindow = -1
-		observed[s.burstyCallCount(3)] = true
-	}
-	if len(observed) < 2 {
-		t.Fatal("random traffic did not vary call counts")
-	}
-}
-
-func TestRandomTrafficCanExceedFourCalls(t *testing.T) {
-	s := NewSimWithMetrics(8, 3, "")
-	s.TrafficMode = "random"
-
-	foundBurst := false
-	for i := 0; i < 100; i++ {
-		s.Tick = i * 24
-		s.demandWindow = -1
-		if s.burstyCallCount(3) > 4 {
-			foundBurst = true
-			break
-		}
-	}
-	if !foundBurst {
-		t.Fatal("random traffic did not produce a call burst above 4")
+	if interval := s.steadyCallInterval(); interval != 3 {
+		t.Fatalf("peak traffic interval = %d, want 3", interval)
 	}
 }
 
@@ -1203,28 +1175,27 @@ func absInt(value int) int {
 	return value
 }
 
-func TestGenerateAutoCallsAreSpreadAcrossTicks(t *testing.T) {
+func TestGenerateAutoCallsDispatchesOneSteadyCall(t *testing.T) {
 	s := &Simulation{
 		Cars:         []*elevator.Elevator{{CurFloor: 1, State: models.Idle}},
 		NumFloors:    8,
-		Tick:         5,
+		Tick:         3,
 		AutoMode:     true,
 		MinAutoCalls: 2,
 		MaxAutoCalls: 2,
 		TrafficMode:  "up_peak",
-		demandWindow: -1,
 		Logger:       &logger.Logger{},
 	}
 
 	firstTickCalls := s.GenerateAutoCalls()
 	if len(firstTickCalls) != 1 {
-		t.Fatalf("tick 5 calls = %d, want 1 call dispatched from the burst budget", len(firstTickCalls))
+		t.Fatalf("tick 3 calls = %d, want 1 steady call", len(firstTickCalls))
 	}
 
-	s.Tick = 6
+	s.Tick = 4
 	nextTickCalls := s.GenerateAutoCalls()
-	if len(nextTickCalls) != 1 {
-		t.Fatalf("tick 6 calls = %d, want 1 call from remaining burst budget", len(nextTickCalls))
+	if len(nextTickCalls) != 0 {
+		t.Fatalf("tick 4 calls = %d, want 0 calls between steady intervals", len(nextTickCalls))
 	}
 }
 
