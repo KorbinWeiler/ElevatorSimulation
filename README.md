@@ -23,7 +23,7 @@ Run the backend from [backend/main.go](backend/main.go). It starts an HTTP serve
   - `tick`: emitted each simulation tick with car states
   - `car_arrived`: emitted when a car reaches a requested floor and opens doors
   - `operation_error`: emitted when door obstruction or overload safety logic triggers
-- Car state snapshots now include `currentLoad`, `ratedLoad`, and `overloaded` safety fields.
+- Car state snapshots now include `activeAssignments`, `currentLoad`, `ratedLoad`, and `overloaded` safety fields.
 
 The Vite frontend is configured to proxy `/api` to `http://localhost:8080` in dev mode.  
 For WebSocket in dev, the frontend connects directly to `ws://localhost:8080/ws`.

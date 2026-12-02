@@ -66,6 +66,7 @@ const mapCarStates = (carStates = []) =>
     floor: carState.floor,
     doorTimer: carState.state === 1 ? Math.max(carState.counter, 0) : 0,
     direction: stateToDirection(carState.state),
+    activeAssignments: carState.activeAssignments ?? 0,
     currentLoad: carState.currentLoad ?? 0,
     ratedLoad: carState.ratedLoad ?? 0,
     overloaded: Boolean(carState.overloaded),
@@ -957,6 +958,9 @@ function App() {
                 >
                   <div className="car-top">
                     E{car.id}
+                    <span className="assignment-indicator" title={`Elevator ${car.id} active assignments`}>
+                      A{car.activeAssignments}
+                    </span>
                     {(car.lastError || car.overloaded) && <span className="car-error-badge" title={car.lastError || 'overloaded'}>!</span>}
                   </div>
                   <div className="door left-door" />

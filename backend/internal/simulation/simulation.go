@@ -23,6 +23,7 @@ type CarState struct {
 	State       models.ElevatorState `json:"state"`
 	Counter     int                  `json:"counter"`
 	QueueLen    int                  `json:"queueLen"`
+	ActiveAssignments int            `json:"activeAssignments"`
 	CurrentLoad int                  `json:"currentLoad"`
 	RatedLoad   int                  `json:"ratedLoad"`
 	Overloaded  bool                 `json:"overloaded"`
@@ -83,8 +84,7 @@ type Simulation struct {
 	nextTripID          int
 	demandWindow        int
 	demandFactor        float64
-	doorObstructionRate float64
-	overloadRate        float64
+	pendingAutoCalls    int
 	overloadReassignAge int
 	nextDoorObstruction bool
 	nextOverload        bool
@@ -96,9 +96,8 @@ type Simulation struct {
 
 const (
 	defaultCarRatedLoad    = 12
-	defaultDoorObstructPct = 0.06
-	defaultOverloadPct     = 0.005
 	defaultOverloadAge     = 4
+	idleCarWeightBias      = 1
 	emergencyModeNone      = "none"
 	emergencyModeFire      = "fire_recall"
 	emergencyModePower     = "power_failure"
@@ -164,8 +163,6 @@ func TicksToSeconds(curTicks int) int {
 
 func NewSim(floors int, cars int) *Simulation {
 	s := NewSimWithMetrics(floors, cars, "elevator-metrics.jsonl")
-	s.doorObstructionRate = defaultDoorObstructPct
-	s.overloadRate = defaultOverloadPct
 	s.overloadReassignAge = defaultOverloadAge
 	return s
 }
@@ -268,6 +265,7 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.Cars = s.makeCars(cars)
 	s.pendingTrips = nil
 	s.waitingCalls = nil
+	s.pendingAutoCalls = 0
 	s.nextTripID = 0
 	s.emergencyMode = emergencyModeNone
 	s.fireRecallFloor = 1
@@ -382,10 +380,6 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 			if phase == "pickup" {
 				s.processWaitingCallsAtPickup(car, tripID, eventTick)
 			}
-			s.maybeTriggerOverload(car)
-		}
-		if car.State == models.DoorsClosing {
-			s.maybeTriggerDoorObstruction(car)
 		}
 	}
 	s.Tick += 1
@@ -748,71 +742,6 @@ func (s *Simulation) isCarOverloaded(car *elevator.Elevator) bool {
 	return car.RatedLoad > 0 && car.CurrentLoad > car.RatedLoad
 }
 
-func (s *Simulation) maybeTriggerDoorObstruction(car *elevator.Elevator) {
-	if car == nil || car.State != models.DoorsClosing || s.doorObstructionRate <= 0 {
-		return
-	}
-	if rand.Float64() >= s.doorObstructionRate {
-		return
-	}
-
-	obstruction := models.ElevatorInstruction{
-		NewState: models.DoorsOpening,
-		Floor:    car.CurFloor,
-		Duration: 2,
-		TripID:   car.LastInstruction.TripID,
-		Phase:    "safety",
-	}
-	reset := []models.ElevatorInstruction{
-		obstruction,
-		{NewState: models.DoorsClosing, Floor: car.CurFloor, Duration: 2, TripID: car.LastInstruction.TripID, Phase: "safety"},
-		{NewState: models.Idle, Floor: car.CurFloor, Duration: 2, TripID: car.LastInstruction.TripID, Phase: "safety"},
-	}
-	car.Queue = append(reset, car.Queue...)
-	s.markCarError(car, "door_obstruction")
-	s.Logger.Record(s.Tick+1, "operation_error", map[string]interface{}{
-		"carId":  carID(s.Cars, car),
-		"error":  "door_obstruction",
-		"floor":  car.CurFloor,
-		"tripId": car.LastInstruction.TripID,
-	})
-}
-
-func (s *Simulation) maybeTriggerOverload(car *elevator.Elevator) {
-	if car == nil || s.overloadRate <= 0 {
-		return
-	}
-	if !s.carHasReassignableDropoff(car) {
-		return
-	}
-	if rand.Float64() >= s.overloadRate {
-		return
-	}
-	car.CurrentLoad = car.RatedLoad + 1
-	car.OverloadTicks = 0
-	s.markCarError(car, "overloaded")
-	s.Logger.Record(s.Tick+1, "operation_error", map[string]interface{}{
-		"carId":       carID(s.Cars, car),
-		"error":       "overloaded",
-		"floor":       car.CurFloor,
-		"currentLoad": car.CurrentLoad,
-		"ratedLoad":   car.RatedLoad,
-	})
-}
-
-func (s *Simulation) carHasReassignableDropoff(car *elevator.Elevator) bool {
-	if car == nil {
-		return false
-	}
-	id := carID(s.Cars, car)
-	for _, trip := range s.pendingTrips {
-		if trip.CarID == id && trip.Boarded {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Simulation) reassignOverloadedCar(car *elevator.Elevator) {
 	if car == nil {
 		return
@@ -1020,6 +949,9 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 	s.AutoMode = enabled
 	s.MinAutoCalls = minCalls
 	s.MaxAutoCalls = maxCalls
+	if !enabled {
+		s.pendingAutoCalls = 0
+	}
 	s.Logger.Record(s.Tick, "auto_mode_changed", map[string]interface{}{
 		"enabled":  enabled,
 		"minCalls": minCalls,
@@ -1040,6 +972,7 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 	s.TrafficMode = mode
 	s.demandWindow = -1
 	s.demandFactor = 1
+	s.pendingAutoCalls = 0
 	s.Logger.Record(s.Tick, "traffic_mode_changed", map[string]interface{}{
 		"trafficMode": mode,
 	})
@@ -1065,28 +998,37 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	defer s.mu.Unlock()
 
 	if !s.AutoMode || s.NumFloors < 1 {
-		return nil
-	}
-	if s.Tick%5 != 0 {
+		s.pendingAutoCalls = 0
 		return nil
 	}
 	if s.waitLoadIsAtLimit() {
 		return nil
 	}
 
-	callCount := s.trafficBaseCallCount()
-	callCount = s.burstyCallCount(callCount)
+	if s.Tick%5 == 0 {
+		callCount := s.trafficBaseCallCount()
+		callCount = s.burstyCallCount(callCount)
+		if callCount > 0 {
+			s.pendingAutoCalls += callCount
+		}
+	}
+	if s.pendingAutoCalls <= 0 {
+		return nil
+	}
 
-	called := make([]int, 0, callCount)
-	excluded := make(map[int]bool, callCount)
-	for len(called) < callCount {
+	called := make([]int, 0, 1)
+	excluded := make(map[int]bool, s.pendingAutoCalls)
+	for s.pendingAutoCalls > 0 && len(called) < 1 {
 		floor := s.trafficPickupFloor(excluded)
 		if floor == 0 {
+			s.pendingAutoCalls = 0
 			break
 		}
 		excluded[floor] = true
-		called = append(called, floor)
-		s.callCarLocked(floor)
+		s.pendingAutoCalls--
+		if s.callCarLocked(floor) {
+			called = append(called, floor)
+		}
 	}
 	return called
 }
@@ -1152,30 +1094,81 @@ func (s *Simulation) assignDirectionalCallLocked(newFloor int, direction string,
 func (s *Simulation) findBestCarForDirection(newFloor int, direction string, excludedCarID int, forceDifferentCar bool) *elevator.Elevator {
 	var bestCar *elevator.Elevator
 	bestWeight := 0
+	bestAssignments := 0
+	preferCarsWithoutMatchingPickup := false
+	assignmentsByCar := s.activeAssignmentsByCar()
 	for _, car := range s.Cars {
-		if car == nil {
+		if !s.canCarTakeDirectionalCall(car, newFloor, direction, excludedCarID, forceDifferentCar) {
 			continue
 		}
-		if car.OutOfOrder {
+		if !s.carHasPendingPickupForDirection(car, newFloor, direction) {
+			preferCarsWithoutMatchingPickup = true
+			break
+		}
+	}
+
+	for _, car := range s.Cars {
+		if !s.canCarTakeDirectionalCall(car, newFloor, direction, excludedCarID, forceDifferentCar) {
 			continue
 		}
-		id := carID(s.Cars, car)
-		if excludedCarID != 0 && id == excludedCarID && forceDifferentCar {
+		if preferCarsWithoutMatchingPickup && s.carHasPendingPickupForDirection(car, newFloor, direction) {
 			continue
 		}
-		if !carCanServeDirection(car, newFloor, direction) {
-			continue
-		}
-		if s.isCarOverloaded(car) {
-			continue
-		}
-		weight := car.GetWeight(newFloor)
-		if bestCar == nil || weight < bestWeight {
+		carAssignmentCount := assignmentsByCar[carID(s.Cars, car)]
+		weight := s.dispatchWeight(car, newFloor)
+		if bestCar == nil ||
+			carAssignmentCount < bestAssignments ||
+			(carAssignmentCount == bestAssignments && weight < bestWeight) {
 			bestCar = car
 			bestWeight = weight
+			bestAssignments = carAssignmentCount
 		}
 	}
 	return bestCar
+}
+
+func (s *Simulation) dispatchWeight(car *elevator.Elevator, newFloor int) int {
+	weight := car.GetWeight(newFloor)
+	if car != nil && car.State == models.Idle && weight > 0 {
+		weight -= idleCarWeightBias
+	}
+	return weight
+}
+
+func (s *Simulation) canCarTakeDirectionalCall(car *elevator.Elevator, newFloor int, direction string, excludedCarID int, forceDifferentCar bool) bool {
+	if car == nil {
+		return false
+	}
+	if car.OutOfOrder {
+		return false
+	}
+	id := carID(s.Cars, car)
+	if excludedCarID != 0 && id == excludedCarID && forceDifferentCar {
+		return false
+	}
+	if !carCanServeDirection(car, newFloor, direction) {
+		return false
+	}
+	if s.isCarOverloaded(car) {
+		return false
+	}
+	return true
+}
+
+func (s *Simulation) carHasPendingPickupForDirection(car *elevator.Elevator, pickupFloor int, direction string) bool {
+	id := carID(s.Cars, car)
+	if id == 0 {
+		return false
+	}
+	for _, call := range s.waitingCalls {
+		if call.CarID == id &&
+			call.PickupFloor == pickupFloor &&
+			call.Direction == direction &&
+			!call.PickedUp {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Simulation) addRiderTrip(car *elevator.Elevator, pickupFloor int, directionsAndTrip ...interface{}) int {
@@ -1339,9 +1332,9 @@ func carCanServeDirection(car *elevator.Elevator, pickupFloor int, direction str
 	case models.Idle:
 		return true
 	case models.MovingUp:
-		return direction == "up" && car.CurFloor < pickupFloor
+		return pickupFloor >= car.CurFloor
 	case models.MovingDown:
-		return direction == "down" && car.CurFloor > pickupFloor
+		return pickupFloor <= car.CurFloor
 	default:
 		return false
 	}
@@ -1486,23 +1479,25 @@ func (s *Simulation) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	activeAssignments := s.activeAssignmentsByCar()
 	cars := make([]CarState, 0, len(s.Cars))
 	for i, car := range s.Cars {
 		if car == nil {
 			continue
 		}
 		cars = append(cars, CarState{
-			ID:          i + 1,
-			Floor:       car.CurFloor,
-			State:       car.State,
-			Counter:     car.Counter,
-			QueueLen:    len(car.Queue),
-			CurrentLoad: car.CurrentLoad,
-			RatedLoad:   car.RatedLoad,
-			Overloaded:  s.isCarOverloaded(car),
-			LastError:   car.LastError,
-			ErrorTicks:  car.ErrorTicks,
-			OutOfOrder:  car.OutOfOrder,
+			ID:                i + 1,
+			Floor:             car.CurFloor,
+			State:             car.State,
+			Counter:           car.Counter,
+			QueueLen:          len(car.Queue),
+			ActiveAssignments: activeAssignments[i+1],
+			CurrentLoad:       car.CurrentLoad,
+			RatedLoad:         car.RatedLoad,
+			Overloaded:        s.isCarOverloaded(car),
+			LastError:         car.LastError,
+			ErrorTicks:        car.ErrorTicks,
+			OutOfOrder:        car.OutOfOrder,
 		})
 	}
 
@@ -1523,6 +1518,21 @@ func (s *Simulation) Snapshot() Snapshot {
 		EmergencyMode:         s.currentEmergencyMode(),
 		FireRecallFloor:       s.fireRecallFloor,
 	}
+}
+
+func (s *Simulation) activeAssignmentsByCar() map[int]int {
+	counts := make(map[int]int)
+	for _, call := range s.waitingCalls {
+		if call.CarID > 0 && !call.PickedUp {
+			counts[call.CarID]++
+		}
+	}
+	for _, trip := range s.pendingTrips {
+		if trip.CarID > 0 {
+			counts[trip.CarID]++
+		}
+	}
+	return counts
 }
 
 func carID(cars []*elevator.Elevator, target *elevator.Elevator) int {
@@ -1610,26 +1620,42 @@ func (s *Simulation) processWaitingCallsAtPickup(car *elevator.Elevator, pickupT
 func normalizeElevatorQueue(queue []models.ElevatorInstruction, startFloor int) []models.ElevatorInstruction {
 	normalized := make([]models.ElevatorInstruction, 0, len(queue)*2)
 	lastFloor := startFloor
+
+	appendMovement := func(targetFloor int, duration int, tripID int, phase string) {
+		if targetFloor == lastFloor {
+			return
+		}
+		state := models.MovingUp
+		step := 1
+		if targetFloor < lastFloor {
+			state = models.MovingDown
+			step = -1
+		}
+		if duration < 1 {
+			duration = 2
+		}
+		for floor := lastFloor + step; ; floor += step {
+			normalized = append(normalized, models.ElevatorInstruction{
+				NewState: state,
+				Floor:    floor,
+				Duration: duration,
+				TripID:   tripID,
+				Phase:    phase,
+			})
+			if floor == targetFloor {
+				break
+			}
+		}
+		lastFloor = targetFloor
+	}
+
 	for _, instruction := range queue {
 		if instruction.NewState == models.MovingUp || instruction.NewState == models.MovingDown {
-			if instruction.Floor != lastFloor {
-				step := 1
-				if instruction.Floor < lastFloor {
-					step = -1
-				}
-				for floor := lastFloor + step; floor != instruction.Floor; floor += step {
-					normalized = append(normalized, models.ElevatorInstruction{
-						NewState: instruction.NewState,
-						Floor:    floor,
-						Duration: 2,
-						TripID:   instruction.TripID,
-						Phase:    instruction.Phase,
-					})
-				}
-			}
-			normalized = append(normalized, instruction)
-			lastFloor = instruction.Floor
+			appendMovement(instruction.Floor, instruction.Duration, instruction.TripID, instruction.Phase)
 			continue
+		}
+		if instruction.Floor != lastFloor {
+			appendMovement(instruction.Floor, 2, instruction.TripID, instruction.Phase)
 		}
 		normalized = append(normalized, instruction)
 		lastFloor = instruction.Floor

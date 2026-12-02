@@ -39,6 +39,35 @@ func TestCompletedTripMetrics(t *testing.T) {
 	}
 }
 
+func TestSnapshotIncludesActiveAssignmentsByCar(t *testing.T) {
+	s := &Simulation{
+		Cars: []*elevator.Elevator{
+			{CurFloor: 1, State: models.Idle},
+			{CurFloor: 2, State: models.Idle},
+		},
+		waitingCalls: []waitingCall{
+			{CarID: 1, PickupFloor: 3, Direction: "up", AssignedTick: 2},
+			{CarID: 1, PickupFloor: 3, Direction: "up", AssignedTick: 2, PickedUp: true},
+			{CarID: 2, PickupFloor: 5, Direction: "down", AssignedTick: 4},
+		},
+		pendingTrips: []pendingTrip{
+			{CarID: 1, PickupFloor: 3, DropFloor: 7, TripID: 9, Boarded: true},
+			{CarID: 2, PickupFloor: 5, DropFloor: 1, TripID: 10, Boarded: true},
+		},
+	}
+
+	snapshot := s.Snapshot()
+	if len(snapshot.Cars) != 2 {
+		t.Fatalf("snapshot cars = %d, want 2", len(snapshot.Cars))
+	}
+	if snapshot.Cars[0].ActiveAssignments != 2 {
+		t.Fatalf("car 1 active assignments = %d, want 2", snapshot.Cars[0].ActiveAssignments)
+	}
+	if snapshot.Cars[1].ActiveAssignments != 2 {
+		t.Fatalf("car 2 active assignments = %d, want 2", snapshot.Cars[1].ActiveAssignments)
+	}
+}
+
 func TestAggregateWaitAndTravelAreAverageOfCarAverages(t *testing.T) {
 	s := NewSimWithMetrics(8, 2, "")
 	s.Tick = 12
@@ -400,17 +429,21 @@ func TestOverloadedCarStallsUntilLoadReduced(t *testing.T) {
 
 func TestDoorObstructionReopensDoorAndLogsOperationError(t *testing.T) {
 	car := &elevator.Elevator{
-		CurFloor: 2,
-		Counter:  1,
+		CurFloor:  1,
+		Counter:   1,
+		State:     models.MovingUp,
+		RatedLoad: 10,
 		Queue: []models.ElevatorInstruction{
-			{NewState: models.DoorsClosing, Floor: 2, Duration: 2, TripID: 9, Phase: "pickup"},
-			{NewState: models.Idle, Floor: 2, Duration: 2, TripID: 9, Phase: "pickup"},
+			{NewState: models.DoorsOpening, Floor: 3, Duration: 2, TripID: 9, Phase: "pickup"},
 		},
 	}
 	s := &Simulation{
-		Cars:                []*elevator.Elevator{car},
-		Logger:              &logger.Logger{},
-		doorObstructionRate: 1,
+		Cars:   []*elevator.Elevator{car},
+		Logger: &logger.Logger{},
+	}
+
+	if !s.TriggerNextDoorObstruction() {
+		t.Fatal("door trigger should be queued")
 	}
 
 	s.AdvanceTick()
@@ -425,9 +458,15 @@ func TestDoorObstructionReopensDoorAndLogsOperationError(t *testing.T) {
 	if len(events) == 0 {
 		t.Fatal("expected logged operation_error event")
 	}
-	last := events[len(events)-1]
-	if last.Type != "operation_error" {
-		t.Fatalf("event type = %q, want operation_error", last.Type)
+	foundOperationError := false
+	for _, event := range events {
+		if event.Type == "operation_error" {
+			foundOperationError = true
+			break
+		}
+	}
+	if !foundOperationError {
+		t.Fatal("expected operation_error event in log")
 	}
 }
 
@@ -546,12 +585,14 @@ func TestOverloadReassignsPickupToDifferentCar(t *testing.T) {
 		NumFloors:           8,
 		Occupancy:           []int{1, 1, 1, 1, 1, 1, 1, 1},
 		Logger:              &logger.Logger{},
-		overloadRate:        1,
-		doorObstructionRate: 0,
 		overloadReassignAge: 2,
 		pendingTrips: []pendingTrip{
 			{CarID: 1, PickupFloor: 3, DropFloor: 5, RequestTick: 0, PickupTick: 1, Boarded: true, TripID: 31, Direction: "up"},
 		},
+	}
+
+	if !s.TriggerNextOverload() {
+		t.Fatal("overload trigger should be queued")
 	}
 
 	s.AdvanceTick()
@@ -736,6 +777,58 @@ func TestDirectionalCallUsesMatchingCar(t *testing.T) {
 	}
 }
 
+func TestMovingDownCarCanServeUpCallBelowForBalancedDispatch(t *testing.T) {
+	s := &Simulation{
+		Cars: []*elevator.Elevator{
+			{
+				CurFloor: 6,
+				State:    models.MovingDown,
+				Queue: []models.ElevatorInstruction{
+					{NewState: models.MovingDown, Floor: 5, Duration: 2},
+					{NewState: models.MovingDown, Floor: 4, Duration: 2},
+				},
+			},
+		},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.CallCarDirectional(1, "up") {
+		t.Fatal("up call below a down-moving car should be assignable")
+	}
+	if len(s.Cars[0].Queue) == 0 {
+		t.Fatal("down-moving car should receive pickup route")
+	}
+}
+
+func TestIdleCarGetsSlightDispatchPreference(t *testing.T) {
+	idleCar := &elevator.Elevator{CurFloor: 2, State: models.Idle}
+	movingCar := &elevator.Elevator{
+		CurFloor: 4,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{idleCar, movingCar},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.CallCarDirectional(5, "up") {
+		t.Fatal("call should be assigned")
+	}
+	if len(s.waitingCalls) != 1 {
+		t.Fatalf("waiting calls = %d, want 1", len(s.waitingCalls))
+	}
+	if s.waitingCalls[0].CarID != 1 {
+		t.Fatalf("assigned car id = %d, want idle car 1", s.waitingCalls[0].CarID)
+	}
+}
+
 func TestDirectionalDestinationIsInRequestedDirection(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
 	s.AutoMode = false
@@ -892,6 +985,29 @@ func TestRepeatedDirectionalCallsGroupPickupAndPreserveFirstWait(t *testing.T) {
 	}
 }
 
+func TestRepeatedDirectionalCallsSpreadAcrossAvailableCars(t *testing.T) {
+	s := NewSimWithMetrics(10, 3, "")
+	s.AutoMode = false
+
+	if !s.CallCarDirectional(1, "up") {
+		t.Fatal("first call should be queued")
+	}
+	if !s.CallCarDirectional(1, "up") {
+		t.Fatal("second call should be queued")
+	}
+	if !s.CallCarDirectional(1, "up") {
+		t.Fatal("third call should be queued")
+	}
+
+	assignedCars := make(map[int]bool)
+	for _, call := range s.waitingCalls {
+		assignedCars[call.CarID] = true
+	}
+	if len(assignedCars) < 2 {
+		t.Fatalf("assigned cars = %d, want calls distributed across multiple cars", len(assignedCars))
+	}
+}
+
 func TestGroupedCallWaitUsesFirstCallAndArrivalTick(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
 	s.AutoMode = false
@@ -1015,6 +1131,37 @@ func TestPickupDestinationsDoNotJumpFloors(t *testing.T) {
 	}
 }
 
+func TestNormalizeElevatorQueueFixesWrongDirectionMovementState(t *testing.T) {
+	queue := []models.ElevatorInstruction{
+		{NewState: models.MovingUp, Floor: 4, Duration: 2, TripID: 1, Phase: "dropoff"},
+		{NewState: models.DoorsOpening, Floor: 4, Duration: 2, TripID: 1, Phase: "dropoff"},
+	}
+
+	normalized := normalizeElevatorQueue(queue, 6)
+	if len(normalized) == 0 {
+		t.Fatal("normalized queue should not be empty")
+	}
+	if normalized[0].NewState != models.MovingDown || normalized[0].Floor != 5 {
+		t.Fatalf("normalized first instruction = %+v, want MovingDown to floor 5", normalized[0])
+	}
+	for index := 1; index < len(normalized); index++ {
+		instruction := normalized[index]
+		previous := normalized[index-1]
+		if instruction.NewState != models.MovingUp && instruction.NewState != models.MovingDown {
+			continue
+		}
+		if absInt(instruction.Floor-previous.Floor) != 1 {
+			t.Fatalf("normalized route jumps from floor %d to %d", previous.Floor, instruction.Floor)
+		}
+		if instruction.Floor > previous.Floor && instruction.NewState != models.MovingUp {
+			t.Fatalf("instruction moves up from %d to %d but state is %v", previous.Floor, instruction.Floor, instruction.NewState)
+		}
+		if instruction.Floor < previous.Floor && instruction.NewState != models.MovingDown {
+			t.Fatalf("instruction moves down from %d to %d but state is %v", previous.Floor, instruction.Floor, instruction.NewState)
+		}
+	}
+}
+
 func TestRiderTripDoesNotSpliceBackIntoExistingQueue(t *testing.T) {
 	car := &elevator.Elevator{
 		CurFloor: 5,
@@ -1056,7 +1203,7 @@ func absInt(value int) int {
 	return value
 }
 
-func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
+func TestGenerateAutoCallsAreSpreadAcrossTicks(t *testing.T) {
 	s := &Simulation{
 		Cars:         []*elevator.Elevator{{CurFloor: 1, State: models.Idle}},
 		NumFloors:    8,
@@ -1064,12 +1211,20 @@ func TestGenerateAutoCallsAtFiveTickIntervals(t *testing.T) {
 		AutoMode:     true,
 		MinAutoCalls: 2,
 		MaxAutoCalls: 2,
+		TrafficMode:  "up_peak",
+		demandWindow: -1,
 		Logger:       &logger.Logger{},
 	}
 
-	calls := s.GenerateAutoCalls()
-	if len(calls) < 1 || len(calls) > 2 {
-		t.Fatalf("generated calls = %d, want 1 or 2 due to burst jitter", len(calls))
+	firstTickCalls := s.GenerateAutoCalls()
+	if len(firstTickCalls) != 1 {
+		t.Fatalf("tick 5 calls = %d, want 1 call dispatched from the burst budget", len(firstTickCalls))
+	}
+
+	s.Tick = 6
+	nextTickCalls := s.GenerateAutoCalls()
+	if len(nextTickCalls) != 1 {
+		t.Fatalf("tick 6 calls = %d, want 1 call from remaining burst budget", len(nextTickCalls))
 	}
 }
 
