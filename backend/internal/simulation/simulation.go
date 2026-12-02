@@ -18,18 +18,18 @@ func init() {
 }
 
 type CarState struct {
-	ID          int                  `json:"id"`
-	Floor       int                  `json:"floor"`
-	State       models.ElevatorState `json:"state"`
-	Counter     int                  `json:"counter"`
-	QueueLen    int                  `json:"queueLen"`
-	ActiveAssignments int            `json:"activeAssignments"`
-	CurrentLoad int                  `json:"currentLoad"`
-	RatedLoad   int                  `json:"ratedLoad"`
-	Overloaded  bool                 `json:"overloaded"`
-	LastError   string               `json:"lastError"`
-	ErrorTicks  int                  `json:"errorTicks"`
-	OutOfOrder  bool                 `json:"outOfOrder"`
+	ID                int                  `json:"id"`
+	Floor             int                  `json:"floor"`
+	State             models.ElevatorState `json:"state"`
+	Counter           int                  `json:"counter"`
+	QueueLen          int                  `json:"queueLen"`
+	ActiveAssignments int                  `json:"activeAssignments"`
+	CurrentLoad       int                  `json:"currentLoad"`
+	RatedLoad         int                  `json:"ratedLoad"`
+	Overloaded        bool                 `json:"overloaded"`
+	LastError         string               `json:"lastError"`
+	ErrorTicks        int                  `json:"errorTicks"`
+	OutOfOrder        bool                 `json:"outOfOrder"`
 }
 
 type Zone struct {
@@ -82,9 +82,6 @@ type Simulation struct {
 	totalCompletedTrips map[int]int
 	peakByCar           map[int]int
 	nextTripID          int
-	demandWindow        int
-	demandFactor        float64
-	pendingAutoCalls    int
 	overloadReassignAge int
 	nextDoorObstruction bool
 	nextOverload        bool
@@ -95,12 +92,12 @@ type Simulation struct {
 }
 
 const (
-	defaultCarRatedLoad    = 12
-	defaultOverloadAge     = 4
-	idleCarWeightBias      = 1
-	emergencyModeNone      = "none"
-	emergencyModeFire      = "fire_recall"
-	emergencyModePower     = "power_failure"
+	defaultCarRatedLoad = 12
+	defaultOverloadAge  = 4
+	idleCarWeightBias   = 1
+	emergencyModeNone   = "none"
+	emergencyModeFire   = "fire_recall"
+	emergencyModePower  = "power_failure"
 )
 
 type waitingCall struct {
@@ -182,7 +179,6 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 		metricsPath:         metricsPath,
 		peakByCar:           make(map[int]int),
 		totalCompletedTrips: make(map[int]int),
-		demandFactor:        1,
 		overloadReassignAge: defaultOverloadAge,
 		emergencyMode:       emergencyModeNone,
 		fireRecallFloor:     1,
@@ -265,7 +261,6 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.Cars = s.makeCars(cars)
 	s.pendingTrips = nil
 	s.waitingCalls = nil
-	s.pendingAutoCalls = 0
 	s.nextTripID = 0
 	s.emergencyMode = emergencyModeNone
 	s.fireRecallFloor = 1
@@ -949,9 +944,6 @@ func (s *Simulation) ConfigureAutoMode(enabled bool, minCalls int, maxCalls int)
 	s.AutoMode = enabled
 	s.MinAutoCalls = minCalls
 	s.MaxAutoCalls = maxCalls
-	if !enabled {
-		s.pendingAutoCalls = 0
-	}
 	s.Logger.Record(s.Tick, "auto_mode_changed", map[string]interface{}{
 		"enabled":  enabled,
 		"minCalls": minCalls,
@@ -970,9 +962,6 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.TrafficMode = mode
-	s.demandWindow = -1
-	s.demandFactor = 1
-	s.pendingAutoCalls = 0
 	s.Logger.Record(s.Tick, "traffic_mode_changed", map[string]interface{}{
 		"trafficMode": mode,
 	})
@@ -998,39 +987,34 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	defer s.mu.Unlock()
 
 	if !s.AutoMode || s.NumFloors < 1 {
-		s.pendingAutoCalls = 0
 		return nil
 	}
 	if s.waitLoadIsAtLimit() {
 		return nil
 	}
 
-	if s.Tick%5 == 0 {
-		callCount := s.trafficBaseCallCount()
-		callCount = s.burstyCallCount(callCount)
-		if callCount > 0 {
-			s.pendingAutoCalls += callCount
-		}
-	}
-	if s.pendingAutoCalls <= 0 {
+	interval := s.steadyCallInterval()
+	if interval <= 0 || s.Tick%interval != 0 {
 		return nil
 	}
-
-	called := make([]int, 0, 1)
-	excluded := make(map[int]bool, s.pendingAutoCalls)
-	for s.pendingAutoCalls > 0 && len(called) < 1 {
-		floor := s.trafficPickupFloor(excluded)
-		if floor == 0 {
-			s.pendingAutoCalls = 0
-			break
-		}
-		excluded[floor] = true
-		s.pendingAutoCalls--
-		if s.callCarLocked(floor) {
-			called = append(called, floor)
-		}
+	floor := s.trafficPickupFloor(nil)
+	if floor == 0 || !s.callCarLocked(floor) {
+		return nil
 	}
-	return called
+	return []int{floor}
+}
+
+func (s *Simulation) steadyCallInterval() int {
+	switch s.effectiveTrafficMode() {
+	case "low":
+		return 8
+	case "random":
+		return 5
+	case "up_peak", "lunch", "down_peak":
+		return 3
+	default:
+		return 5
+	}
 }
 
 func (s *Simulation) callCarLocked(newFloor int) bool {
@@ -1270,35 +1254,6 @@ func (s *Simulation) trafficBaseCallCount() int {
 	default:
 		return 3
 	}
-}
-
-func (s *Simulation) burstyCallCount(baseCount int) int {
-	if baseCount <= 0 {
-		return 0
-	}
-
-	window := s.Tick / 24
-	if window != s.demandWindow {
-		s.demandWindow = window
-		mode := s.effectiveTrafficMode()
-		switch mode {
-		case "low":
-			s.demandFactor = 0.25 + float64(rand.Intn(26))/100
-		case "up_peak", "lunch", "down_peak":
-			s.demandFactor = 1.25 + float64(rand.Intn(126))/100
-		case "random":
-			s.demandFactor = 1.00 + float64(rand.Intn(151))/100
-		default:
-			s.demandFactor = 1.25 + float64(rand.Intn(126))/100
-		}
-	}
-
-	scaled := int(float64(baseCount) * s.demandFactor)
-	mode := s.effectiveTrafficMode()
-	if scaled < 1 && mode != "low" {
-		scaled = 1
-	}
-	return scaled
 }
 
 func (s *Simulation) directionForAutoCall(pickupFloor int) string {
@@ -1621,44 +1576,38 @@ func normalizeElevatorQueue(queue []models.ElevatorInstruction, startFloor int) 
 	normalized := make([]models.ElevatorInstruction, 0, len(queue)*2)
 	lastFloor := startFloor
 
-	appendMovement := func(targetFloor int, duration int, tripID int, phase string) {
-		if targetFloor == lastFloor {
-			return
-		}
-		state := models.MovingUp
-		step := 1
-		if targetFloor < lastFloor {
-			state = models.MovingDown
-			step = -1
-		}
-		if duration < 1 {
-			duration = 2
-		}
-		for floor := lastFloor + step; ; floor += step {
-			normalized = append(normalized, models.ElevatorInstruction{
-				NewState: state,
-				Floor:    floor,
-				Duration: duration,
-				TripID:   tripID,
-				Phase:    phase,
-			})
-			if floor == targetFloor {
-				break
+	appendRouteToStop := func(stop models.ElevatorInstruction) {
+		if stop.Floor != lastFloor {
+			state := models.MovingUp
+			step := 1
+			if stop.Floor < lastFloor {
+				state = models.MovingDown
+				step = -1
 			}
+			for floor := lastFloor + step; ; floor += step {
+				normalized = append(normalized, models.ElevatorInstruction{
+					NewState: state,
+					Floor:    floor,
+					Duration: 2,
+					TripID:   stop.TripID,
+					Phase:    stop.Phase,
+				})
+				if floor == stop.Floor {
+					break
+				}
+			}
+			lastFloor = stop.Floor
 		}
-		lastFloor = targetFloor
+		normalized = append(normalized, stop)
+		lastFloor = stop.Floor
 	}
 
 	for _, instruction := range queue {
 		if instruction.NewState == models.MovingUp || instruction.NewState == models.MovingDown {
-			appendMovement(instruction.Floor, instruction.Duration, instruction.TripID, instruction.Phase)
 			continue
 		}
-		if instruction.Floor != lastFloor {
-			appendMovement(instruction.Floor, 2, instruction.TripID, instruction.Phase)
-		}
-		normalized = append(normalized, instruction)
-		lastFloor = instruction.Floor
+
+		appendRouteToStop(instruction)
 	}
 	return normalized
 }

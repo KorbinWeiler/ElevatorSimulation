@@ -254,48 +254,20 @@ func TestDailyTrafficIncludesLowDemandWindows(t *testing.T) {
 	}
 }
 
-func TestPeakTrafficBurstsDoNotDropToZero(t *testing.T) {
+func TestAutoCallCadenceIsSteadyByTrafficMode(t *testing.T) {
 	s := NewSimWithMetrics(8, 3, "")
+
+	s.TrafficMode = "low"
+	if interval := s.steadyCallInterval(); interval != 8 {
+		t.Fatalf("low traffic interval = %d, want 8", interval)
+	}
+	s.TrafficMode = "random"
+	if interval := s.steadyCallInterval(); interval != 5 {
+		t.Fatalf("random traffic interval = %d, want 5", interval)
+	}
 	s.TrafficMode = "up_peak"
-	s.Tick = 24
-
-	for i := 0; i < 20; i++ {
-		if count := s.burstyCallCount(1); count < 1 {
-			t.Fatal("up_peak call count dropped to zero")
-		}
-	}
-}
-
-func TestRandomTrafficCanVaryCallCount(t *testing.T) {
-	s := NewSimWithMetrics(8, 3, "")
-	s.TrafficMode = "random"
-
-	observed := make(map[int]bool)
-	for i := 0; i < 40; i++ {
-		s.Tick = i * 24
-		s.demandWindow = -1
-		observed[s.burstyCallCount(3)] = true
-	}
-	if len(observed) < 2 {
-		t.Fatal("random traffic did not vary call counts")
-	}
-}
-
-func TestRandomTrafficCanExceedFourCalls(t *testing.T) {
-	s := NewSimWithMetrics(8, 3, "")
-	s.TrafficMode = "random"
-
-	foundBurst := false
-	for i := 0; i < 100; i++ {
-		s.Tick = i * 24
-		s.demandWindow = -1
-		if s.burstyCallCount(3) > 4 {
-			foundBurst = true
-			break
-		}
-	}
-	if !foundBurst {
-		t.Fatal("random traffic did not produce a call burst above 4")
+	if interval := s.steadyCallInterval(); interval != 3 {
+		t.Fatalf("peak traffic interval = %d, want 3", interval)
 	}
 }
 
@@ -1162,6 +1134,69 @@ func TestNormalizeElevatorQueueFixesWrongDirectionMovementState(t *testing.T) {
 	}
 }
 
+func TestRemoveOverloadDropoffDoesNotCreateDirectionTurnaround(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor:  5,
+		State:     models.MovingUp,
+		RatedLoad: 10,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 6, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.MovingDown, Floor: 4, Duration: 2, TripID: 31, Phase: "dropoff"},
+			{NewState: models.DoorsOpening, Floor: 4, Duration: 4, TripID: 31, Phase: "dropoff"},
+		},
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{car},
+		NumFloors: 8,
+		Logger:    &logger.Logger{},
+		pendingTrips: []pendingTrip{
+			{CarID: 1, PickupFloor: 3, DropFloor: 4, TripID: 31, Boarded: true},
+		},
+	}
+
+	trip, found := s.removeLastDropoffForCar(car, 1)
+	if !found || trip.TripID != 31 {
+		t.Fatal("expected overload dropoff removal")
+	}
+
+	startFloor := car.CurFloor
+	lastDirection := 0
+	for _, instruction := range car.Queue {
+		if instruction.NewState != models.MovingUp && instruction.NewState != models.MovingDown {
+			continue
+		}
+		direction := 1
+		if instruction.Floor < startFloor {
+			direction = -1
+		}
+		if direction == 0 {
+			direction = lastDirection
+		}
+		if lastDirection != 0 && direction != lastDirection {
+			t.Fatalf("queue reverses direction from floor %d to %d without a stop", startFloor, instruction.Floor)
+		}
+		lastDirection = direction
+		if absInt(instruction.Floor-startFloor) != 1 {
+			t.Fatalf("route jumps from floor %d to %d", startFloor, instruction.Floor)
+		}
+		startFloor = instruction.Floor
+	}
+}
+
+func TestNormalizeElevatorQueueDoesNotSynthesizeBareIdle(t *testing.T) {
+	queue := []models.ElevatorInstruction{
+		{NewState: models.MovingUp, Floor: 6, Duration: 2, TripID: 31, Phase: "dropoff"},
+		{NewState: models.MovingDown, Floor: 4, Duration: 2, TripID: 31, Phase: "dropoff"},
+	}
+
+	normalized := normalizeElevatorQueue(queue, 5)
+	for _, instruction := range normalized {
+		if instruction.NewState == models.Idle {
+			t.Fatalf("normalizer synthesized bare idle instruction: %+v", instruction)
+		}
+	}
+}
+
 func TestRiderTripDoesNotSpliceBackIntoExistingQueue(t *testing.T) {
 	car := &elevator.Elevator{
 		CurFloor: 5,
@@ -1203,28 +1238,27 @@ func absInt(value int) int {
 	return value
 }
 
-func TestGenerateAutoCallsAreSpreadAcrossTicks(t *testing.T) {
+func TestGenerateAutoCallsDispatchesOneSteadyCall(t *testing.T) {
 	s := &Simulation{
 		Cars:         []*elevator.Elevator{{CurFloor: 1, State: models.Idle}},
 		NumFloors:    8,
-		Tick:         5,
+		Tick:         3,
 		AutoMode:     true,
 		MinAutoCalls: 2,
 		MaxAutoCalls: 2,
 		TrafficMode:  "up_peak",
-		demandWindow: -1,
 		Logger:       &logger.Logger{},
 	}
 
 	firstTickCalls := s.GenerateAutoCalls()
 	if len(firstTickCalls) != 1 {
-		t.Fatalf("tick 5 calls = %d, want 1 call dispatched from the burst budget", len(firstTickCalls))
+		t.Fatalf("tick 3 calls = %d, want 1 steady call", len(firstTickCalls))
 	}
 
-	s.Tick = 6
+	s.Tick = 4
 	nextTickCalls := s.GenerateAutoCalls()
-	if len(nextTickCalls) != 1 {
-		t.Fatalf("tick 6 calls = %d, want 1 call from remaining burst budget", len(nextTickCalls))
+	if len(nextTickCalls) != 0 {
+		t.Fatalf("tick 4 calls = %d, want 0 calls between steady intervals", len(nextTickCalls))
 	}
 }
 
