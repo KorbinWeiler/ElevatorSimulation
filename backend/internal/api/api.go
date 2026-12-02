@@ -59,6 +59,10 @@ type emergencyModeRequest struct {
 	FireRecallFloor int    `json:"fireRecallFloor"`
 }
 
+type firefighterDispatchRequest struct {
+	Floor int `json:"floor"`
+}
+
 type compareScenarioRequest struct {
 	Name      string            `json:"name"`
 	NumFloors int               `json:"numFloors"`
@@ -148,6 +152,7 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux.HandleFunc("/api/trigger/door-obstruction", server.handleTriggerDoorObstruction)
 	mux.HandleFunc("/api/trigger/overload", server.handleTriggerOverload)
 	mux.HandleFunc("/api/emergency", server.handleEmergencyMode)
+	mux.HandleFunc("/api/firefighter-call", server.handleFirefighterCall)
 	mux.HandleFunc("/api/cars/", server.handleCarStatus)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
@@ -540,6 +545,38 @@ func (s *Server) handleEmergencyMode(w http.ResponseWriter, r *http.Request) {
 	s.broadcast("emergency_mode_updated", snapshot)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func (s *Server) handleFirefighterCall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var request firefighterDispatchRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid request payload", http.StatusBadRequest)
+		return
+	}
+	if request.Floor < 1 {
+		http.Error(w, "floor must be >= 1", http.StatusBadRequest)
+		return
+	}
+	snapshot := s.sim.Snapshot()
+	if request.Floor > snapshot.NumFloors {
+		http.Error(w, "floor must be within configured numFloors", http.StatusBadRequest)
+		return
+	}
+	if !s.sim.CallFirefighterCar(request.Floor) {
+		http.Error(w, "firefighter dispatch unavailable in current mode or no eligible designated car", http.StatusConflict)
+		return
+	}
+
+	snapshot = s.sim.Snapshot()
+	s.broadcast("firefighter_dispatch_updated", snapshot)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(snapshot)
 }
 

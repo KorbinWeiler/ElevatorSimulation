@@ -1,7 +1,11 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"elevator-sim/internal/simulation"
 )
@@ -45,5 +49,50 @@ func TestIsAllowedOrigin(t *testing.T) {
 				t.Fatalf("isAllowedOrigin(%q, %q) = %v, want %v", test.origin, test.requestHost, got, test.want)
 			}
 		})
+	}
+}
+
+func TestHandleFirefighterCallAcceptsDuringEmergencyMode(t *testing.T) {
+	sim := simulation.NewTransientSim(14, 2)
+	if !sim.SetFireServiceAccessCars([]int{2}) {
+		t.Fatal("expected designated FSAE car to be configured")
+	}
+	if !sim.ActivateEmergencyMode("fire_recall") {
+		t.Fatal("expected fire recall mode activation")
+	}
+
+	server := NewServer(sim, time.Second)
+	request := httptest.NewRequest(http.MethodPost, "/api/firefighter-call", strings.NewReader(`{"floor":9}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+
+	server.httpServer.Handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusAccepted)
+	}
+	found := false
+	for _, instruction := range sim.Cars[1].Queue {
+		if instruction.Phase == "firefighter" && instruction.Floor == 9 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected designated car queue to include firefighter route: %+v", sim.Cars[1].Queue)
+	}
+}
+
+func TestHandleFirefighterCallRejectsOutsideEmergencyModes(t *testing.T) {
+	sim := simulation.NewTransientSim(14, 2)
+	server := NewServer(sim, time.Second)
+	request := httptest.NewRequest(http.MethodPost, "/api/firefighter-call", strings.NewReader(`{"floor":9}`))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+
+	server.httpServer.Handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusConflict)
 	}
 }

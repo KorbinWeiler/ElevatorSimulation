@@ -105,6 +105,7 @@ function App() {
   const [zones, setZones] = useState(DEFAULT_ZONES)
   const [occupancy, setOccupancy] = useState(DEFAULT_OCCUPANCY)
   const [draftFloors, setDraftFloors] = useState(DEFAULT_FLOORS)
+  const [draftFloorsInput, setDraftFloorsInput] = useState(String(DEFAULT_FLOORS))
   const [zoneCount, setZoneCount] = useState(2)
   const [speed, setSpeed] = useState(1)
   const [trafficMode, setTrafficMode] = useState('random')
@@ -120,6 +121,10 @@ function App() {
   const [queuedOverloadTrigger, setQueuedOverloadTrigger] = useState(false)
   const [emergencyMode, setEmergencyMode] = useState('none')
   const [fireRecallFloor, setFireRecallFloor] = useState(1)
+  const [fireRecallFloorInput, setFireRecallFloorInput] = useState('1')
+  const [firefighterTargetFloor, setFirefighterTargetFloor] = useState(2)
+  const [firefighterTargetFloorInput, setFirefighterTargetFloorInput] = useState('2')
+  const [comparisonTargetTripsInput, setComparisonTargetTripsInput] = useState('30')
   const socketRef = useRef(null)
 
   const updateTrafficMode = async (nextMode) => {
@@ -205,9 +210,10 @@ function App() {
   const updateEmergencyMode = async (mode) => {
     try {
       setApiError('')
+      const recallFloor = Math.max(1, Math.min(floors, Number(fireRecallFloorInput) || fireRecallFloor || 1))
       const payload = {
         mode,
-        fireRecallFloor: Math.max(1, Math.min(floors, Number(fireRecallFloor) || 1)),
+        fireRecallFloor: recallFloor,
       }
       const response = await fetch('/api/emergency', {
         method: 'POST',
@@ -222,8 +228,34 @@ function App() {
       setCars(mapCarStates(snapshot.cars))
       setEmergencyMode(snapshot.emergencyMode ?? 'none')
       setFireRecallFloor(snapshot.fireRecallFloor ?? 1)
+      setFireRecallFloorInput(String(snapshot.fireRecallFloor ?? 1))
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to update emergency mode')
+    }
+  }
+
+  const dispatchFirefighterCar = async () => {
+    try {
+      setApiError('')
+      const targetFloor = Math.max(1, Math.min(floors, Number(firefighterTargetFloorInput) || firefighterTargetFloor || 1))
+      const response = await fetch('/api/firefighter-call', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ floor: targetFloor }),
+      })
+      if (!response.ok) {
+        const message = await response.text()
+        throw new Error(message || `Failed to dispatch firefighter car (${response.status})`)
+      }
+      const snapshot = await response.json()
+      setCars(mapCarStates(snapshot.cars))
+      setEmergencyMode(snapshot.emergencyMode ?? 'none')
+      setFireRecallFloor(snapshot.fireRecallFloor ?? 1)
+      setFireRecallFloorInput(String(snapshot.fireRecallFloor ?? 1))
+      setFirefighterTargetFloor(targetFloor)
+      setFirefighterTargetFloorInput(String(targetFloor))
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to dispatch firefighter car')
     }
   }
 
@@ -311,6 +343,7 @@ function App() {
   const resizeFloorConfig = (nextFloors) => {
     const floorCount = Math.max(2, Number(nextFloors) || DEFAULT_FLOORS)
     setDraftFloors(floorCount)
+    setDraftFloorsInput(String(floorCount))
     setOccupancy((current) => Array.from({ length: floorCount }, (_, index) => current[index] ?? 10))
     setZones((current) => current.map((zone, index) => ({
       ...zone,
@@ -442,6 +475,18 @@ function App() {
   }, [cars, queuedOverloadTrigger])
 
   useEffect(() => {
+    setFireRecallFloorInput(String(fireRecallFloor))
+  }, [fireRecallFloor])
+
+  useEffect(() => {
+    setFirefighterTargetFloorInput(String(firefighterTargetFloor))
+  }, [firefighterTargetFloor])
+
+  useEffect(() => {
+    setComparisonTargetTripsInput(String(comparisonTargetTrips))
+  }, [comparisonTargetTrips])
+
+  useEffect(() => {
     if (!shouldConnect) {
       socketRef.current?.close()
       return undefined
@@ -463,7 +508,7 @@ function App() {
         }
         const { type, data } = payload
 
-        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated' || type === 'speed_updated' || type === 'traffic_updated' || type === 'car_status_updated' || type === 'safety_trigger_updated' || type === 'emergency_mode_updated') {
+        if (type === 'snapshot' || type === 'config_updated' || type === 'mode_updated' || type === 'speed_updated' || type === 'traffic_updated' || type === 'car_status_updated' || type === 'safety_trigger_updated' || type === 'emergency_mode_updated' || type === 'firefighter_dispatch_updated') {
           setFloors(data.numFloors)
           setCarCount(data.cars.length)
           setCars(mapCarStates(data.cars))
@@ -476,8 +521,14 @@ function App() {
           setZones(data.zones)
           setOccupancy(data.occupancy)
           setDraftFloors(data.numFloors)
+          setDraftFloorsInput(String(data.numFloors))
           setSpeed(data.speed ?? 1)
           setTrafficMode(data.trafficMode ?? 'random')
+          setFirefighterTargetFloor((current) => Math.max(1, Math.min(data.numFloors, current || 1)))
+          setFirefighterTargetFloorInput((current) => {
+            const parsed = Number(current)
+            return String(Math.max(1, Math.min(data.numFloors, parsed || 1)))
+          })
           if (type === 'config_updated') {
             setPendingCalls([])
           }
@@ -546,8 +597,9 @@ function App() {
                 name="floors"
                 type="number"
                 min="2"
-                value={draftFloors}
-                onChange={(event) => resizeFloorConfig(event.target.value)}
+                value={draftFloorsInput}
+                onChange={(event) => setDraftFloorsInput(event.target.value)}
+                onBlur={(event) => resizeFloorConfig(event.target.value)}
               />
             </label>
             <details className="building-config">
@@ -703,8 +755,13 @@ function App() {
                   type="number"
                   min="1"
                   max={floors}
-                  value={fireRecallFloor}
-                  onChange={(event) => setFireRecallFloor(Math.max(1, Math.min(floors, Number(event.target.value) || 1)))}
+                  value={fireRecallFloorInput}
+                  onChange={(event) => setFireRecallFloorInput(event.target.value)}
+                  onBlur={(event) => {
+                    const value = Math.max(1, Math.min(floors, Number(event.target.value) || 1))
+                    setFireRecallFloor(value)
+                    setFireRecallFloorInput(String(value))
+                  }}
                 />
               </label>
               <button
@@ -726,6 +783,28 @@ function App() {
                   Active mode: {emergencyMode === 'fire_recall' ? `Fire recall (floor ${fireRecallFloor})` : 'Power failure'}
                 </span>
               )}
+              <label>
+                <span>Firefighter dispatch floor</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={floors}
+                  value={firefighterTargetFloorInput}
+                  onChange={(event) => setFirefighterTargetFloorInput(event.target.value)}
+                  onBlur={(event) => {
+                    const value = Math.max(1, Math.min(floors, Number(event.target.value) || 1))
+                    setFirefighterTargetFloor(value)
+                    setFirefighterTargetFloorInput(String(value))
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={dispatchFirefighterCar}
+                disabled={emergencyMode === 'none'}
+              >
+                Dispatch firefighter car
+              </button>
             </div>
           </details>
 
@@ -740,8 +819,13 @@ function App() {
                 <input
                   type="number"
                   min="1"
-                  value={comparisonTargetTrips}
-                  onChange={(event) => setComparisonTargetTrips(Math.max(1, Number(event.target.value) || 1))}
+                  value={comparisonTargetTripsInput}
+                  onChange={(event) => setComparisonTargetTripsInput(event.target.value)}
+                  onBlur={(event) => {
+                    const value = Math.max(1, Number(event.target.value) || 1)
+                    setComparisonTargetTrips(value)
+                    setComparisonTargetTripsInput(String(value))
+                  }}
                 />
               </label>
 

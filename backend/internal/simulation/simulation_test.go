@@ -1562,6 +1562,19 @@ func TestFirefighterDispatchUsesDesignatedCarDuringFireRecall(t *testing.T) {
 	if !foundFirefighterInstruction {
 		t.Fatalf("designated car queue missing firefighter route: %+v", second.Queue)
 	}
+
+	startFloor := second.CurFloor
+	moved := false
+	for i := 0; i < 30; i++ {
+		s.AdvanceTick()
+		if second.CurFloor != startFloor {
+			moved = true
+			break
+		}
+	}
+	if !moved {
+		t.Fatal("designated firefighter car did not move after dispatch")
+	}
 }
 
 func TestComplianceEventLoggedForBlockedManualCallInFireRecall(t *testing.T) {

@@ -608,8 +608,13 @@ func (s *Simulation) advanceEmergencyTick() {
 }
 
 func (s *Simulation) advanceFireRecallTick() {
-	for _, car := range s.Cars {
+	for index, car := range s.Cars {
 		if car == nil {
+			continue
+		}
+		carID := index + 1
+		if s.isFireServiceAccessCarLocked(carID) && carHasQueuedPhase(car, "firefighter") {
+			s.advanceCarQueue(car)
 			continue
 		}
 		s.advanceCarToRecallFloor(car, s.fireRecallFloor, "fire_recall")
@@ -728,7 +733,25 @@ func (s *Simulation) advancePowerFailureStandbyCar(car *elevator.Elevator, landi
 		s.advanceCarToRecallFloor(car, landingFloor, "power_failure")
 		return
 	}
+	s.advanceCarQueue(car)
+}
 
+func carHasQueuedPhase(car *elevator.Elevator, phase string) bool {
+	if car == nil {
+		return false
+	}
+	for _, instruction := range car.Queue {
+		if instruction.Phase == phase {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Simulation) advanceCarQueue(car *elevator.Elevator) {
+	if car == nil {
+		return
+	}
 	prevFloor := car.CurFloor
 	prevState := car.State
 	prevCounter := car.Counter
