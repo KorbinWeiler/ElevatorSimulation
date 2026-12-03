@@ -65,6 +65,7 @@ The UI snapshot exposes the effective mode, call interval, burst size, and a sho
 
 - Calls grouped onto the same elevator pickup keep a separate request/assignment tick for each call, while sharing the pickup arrival tick. **Rationale:** this prevents a later grouped passenger's wait-time metric from inheriting the wait started by an earlier call.
 - Dispatch prioritizes eligible cars by active assignment count, then directional reachability and pickup distance. **Rationale:** this balances calls across cars while favoring a nearby car rather than an elevator with an extra wait queue.
+- Auto-call generation stops when total active work—waiting calls plus pending trips—reaches 12, regardless of car count. **Rationale:** a fixed active-work cap prevents increasing car count from permitting a larger backlog and keeps demand generation comparable across scenarios.
 
 ## Emergency Behavior
 

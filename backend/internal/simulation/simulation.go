@@ -1476,9 +1476,10 @@ func (s *Simulation) ConfigureTrafficMode(mode string) {
 
 func (s *Simulation) waitLoadIsAtLimit() bool {
 	const maxWaitTicks = 60
-	const waitingCallsPerCar = 4
+	const maxActiveWork = 12
 
-	if len(s.waitingCalls) >= len(s.Cars)*waitingCallsPerCar {
+	activeWork := len(s.waitingCalls) + len(s.pendingTrips)
+	if activeWork >= maxActiveWork {
 		return true
 	}
 	for _, call := range s.waitingCalls {

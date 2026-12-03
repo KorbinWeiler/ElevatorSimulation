@@ -290,14 +290,29 @@ func TestWaitLoadAllowsHigherRandomBursts(t *testing.T) {
 		s.waitingCalls[i].AssignedTick = 95
 	}
 	if s.waitLoadIsAtLimit() {
-		t.Fatal("3 cars should allow up to 12 waiting assignments")
+		t.Fatal("six waiting calls should remain below the fixed active-work limit")
 	}
 	s.waitingCalls = make([]waitingCall, 12)
 	for i := range s.waitingCalls {
 		s.waitingCalls[i].AssignedTick = 95
 	}
 	if !s.waitLoadIsAtLimit() {
-		t.Fatal("12 waiting assignments should reach the wait-load limit")
+		t.Fatal("12 active assignments should reach the wait-load limit")
+	}
+}
+
+func TestWaitLoadUsesPendingTripsAndIsNotCarScaled(t *testing.T) {
+	for _, cars := range []int{3, 4} {
+		s := NewSimWithMetrics(8, cars, "")
+		s.Tick = 100
+		s.waitingCalls = make([]waitingCall, 6)
+		s.pendingTrips = make([]pendingTrip, 6)
+		for i := range s.waitingCalls {
+			s.waitingCalls[i].AssignedTick = 95
+		}
+		if !s.waitLoadIsAtLimit() {
+			t.Fatalf("%d cars should reach the fixed 12 active-work limit", cars)
+		}
 	}
 }
 
