@@ -6,10 +6,17 @@ import (
 )
 
 type Elevator struct {
-	CurFloor int
-	State    models.ElevatorState
-	Counter  int //Tracks the number of ticks until state change
-	Queue    []models.ElevatorInstruction
+	CurFloor        int
+	State           models.ElevatorState
+	Counter         int //Tracks the number of ticks until state change
+	Queue           []models.ElevatorInstruction
+	LastInstruction models.ElevatorInstruction
+	RatedLoad       int
+	CurrentLoad     int
+	OverloadTicks   int
+	LastError       string
+	ErrorTicks      int
+	OutOfOrder      bool
 }
 
 func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
@@ -62,11 +69,11 @@ func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
 	//remove magic number from instructions
 	if ascending {
 		for i := lastFloor + 1; i < instructions[0].Floor; i++ {
-			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{models.MovingUp, i, 2})
+			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{NewState: models.MovingUp, Floor: i, Duration: 2})
 		}
 	} else {
 		for i := lastFloor - 1; i > instructions[0].Floor; i-- {
-			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{models.MovingDown, i, 2})
+			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{NewState: models.MovingDown, Floor: i, Duration: 2})
 		}
 	}
 	e.Queue = append(e.Queue, intermediateFloors...)
@@ -95,6 +102,7 @@ func (e *Elevator) UpdateElevator() {
 	e.State = next.NewState
 	e.Counter = next.Duration
 	e.Queue = e.Queue[1:]
+	e.LastInstruction = next
 }
 
 func (e *Elevator) GetWeight(newFloor int) int {

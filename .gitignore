@@ -36,3 +36,4 @@ go.work.sum
 dist/
 node_modules/
 elevator-events.jsonl
+elevator-metrics.jsonl
