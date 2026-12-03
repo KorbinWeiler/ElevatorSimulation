@@ -735,8 +735,8 @@ func (s *Server) handleCompareConfigurations(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "invalid request payload", http.StatusBadRequest)
 		return
 	}
-	if request.CompletedTripsTarget < 1 {
-		http.Error(w, "completedTripsTarget must be >= 1", http.StatusBadRequest)
+	if request.CompletedTripsTarget < 1 || request.CompletedTripsTarget > 500 {
+		http.Error(w, "completedTripsTarget must be between 1 and 500", http.StatusBadRequest)
 		return
 	}
 	if len(request.Scenarios) < 2 {
