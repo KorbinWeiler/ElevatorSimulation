@@ -31,6 +31,7 @@ The UI accepts 2 or more floors and 1 to 8 cars. A building is estimated to be h
 - Door closing and idle instructions commonly use 2 ticks. **Rationale:** fixed close/idle intervals simplify queue progression while preserving state transitions.
 - Wall-clock tick output reports 5 simulated seconds per tick through `TicksToSeconds`. **Rationale:** this conversion makes event logs and metrics easier to read without claiming real-time kinematic accuracy.
 - `1x` speed is the backend's base one-second ticker. UI speed changes from 0.25x to 5x adjust the ticker frequency. **Rationale:** the range lets stakeholders slow the demo for inspection or accelerate it for throughput comparisons.
+- The UI displays simulated seconds per real second as `5 x speed`, because each tick represents 5 simulated seconds. **Rationale:** this explicitly explains the difference between ticker rate and simulation-time advancement so stakeholders can interpret duration and metrics correctly.
 
 ## Traffic Models
 

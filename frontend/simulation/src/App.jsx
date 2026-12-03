@@ -769,6 +769,9 @@ function App() {
                 </button>
               ))}
             </div>
+            <small className="speed-time-label" aria-live="polite">
+              {(5 * speed).toLocaleString(undefined, { maximumFractionDigits: 2 })} simulated seconds per real second
+            </small>
           </div>
 
           <details className="safety-controls control-card collapsible-card">

@@ -340,6 +340,12 @@
   color: white;
 }
 
+.speed-time-label {
+  color: #858a7e;
+  font-size: clamp(10px, .65vw, 13px);
+  font-weight: 700;
+}
+
 .safety-controls {
   display: grid;
   gap: 7px;
