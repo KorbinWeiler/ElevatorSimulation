@@ -1564,14 +1564,17 @@ func (s *Simulation) assignDirectionalCallLocked(newFloor int, direction string,
 		return false
 	}
 	if existing := s.findWaitingCallAssignment(bestCar, newFloor, direction); existing != nil {
+		car := s.Cars[existing.CarID-1]
 		s.waitingCalls = append(s.waitingCalls, waitingCall{
 			CarID: existing.CarID, PickupFloor: newFloor, Destination: destination,
-			Direction: direction, AssignedTick: existing.AssignedTick,
+			Direction: direction, AssignedTick: s.Tick,
 			PickupTripID: existing.PickupTripID,
 		})
 		payload := map[string]interface{}{
 			"floor": newFloor, "destination": destination,
-			"carId": existing.CarID, "assignedTick": existing.AssignedTick, "grouped": true,
+			"carId": existing.CarID, "assignedTick": s.Tick, "grouped": true,
+			"carCurrentFloor": car.CurFloor,
+			"queueLength":     len(car.Queue),
 		}
 		if source != "" {
 			payload["source"] = source
@@ -1589,9 +1592,12 @@ func (s *Simulation) assignDirectionalCallLocked(newFloor int, direction string,
 		AssignedTick: s.Tick, PickupTripID: pickupTripID,
 	})
 	payload := map[string]interface{}{
-		"floor":       newFloor,
-		"destination": destination,
-		"carId":       carID(s.Cars, bestCar),
+		"floor":           newFloor,
+		"destination":     destination,
+		"carId":           carID(s.Cars, bestCar),
+		"carCurrentFloor": bestCar.CurFloor,
+		"queueLength":     len(bestCar.Queue),
+		"grouped":         false,
 	}
 	if source != "" {
 		payload["source"] = source
@@ -1604,23 +1610,10 @@ func (s *Simulation) findBestCarForDirection(newFloor int, direction string, exc
 	var bestCar *elevator.Elevator
 	bestWeight := 0
 	bestAssignments := 0
-	preferCarsWithoutMatchingPickup := false
 	assignmentsByCar := s.activeAssignmentsByCar()
-	for _, car := range s.Cars {
-		if !s.canCarTakeDirectionalCall(car, newFloor, direction, excludedCarID, forceDifferentCar) {
-			continue
-		}
-		if !s.carHasPendingPickupForDirection(car, newFloor, direction) {
-			preferCarsWithoutMatchingPickup = true
-			break
-		}
-	}
 
 	for _, car := range s.Cars {
 		if !s.canCarTakeDirectionalCall(car, newFloor, direction, excludedCarID, forceDifferentCar) {
-			continue
-		}
-		if preferCarsWithoutMatchingPickup && s.carHasPendingPickupForDirection(car, newFloor, direction) {
 			continue
 		}
 		carAssignmentCount := assignmentsByCar[carID(s.Cars, car)]

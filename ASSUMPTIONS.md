@@ -63,6 +63,9 @@ Each daily phase is 120 ticks. **Rationale:** 120 ticks creates a repeatable pha
 
 The UI snapshot exposes the effective mode, call interval, burst size, and a short description. **Rationale:** visible status makes the generated pattern understandable instead of requiring stakeholders to infer it from car movement.
 
+- Calls grouped onto the same elevator pickup keep a separate request/assignment tick for each call, while sharing the pickup arrival tick. **Rationale:** this prevents a later grouped passenger's wait-time metric from inheriting the wait started by an earlier call.
+- Dispatch prioritizes eligible cars by active assignment count, then directional reachability and pickup distance. **Rationale:** this balances calls across cars while favoring a nearby car rather than an elevator with an extra wait queue.
+
 ## Emergency Behavior
 
 ### Fire Recall

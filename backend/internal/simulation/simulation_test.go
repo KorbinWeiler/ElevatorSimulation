@@ -930,7 +930,7 @@ func TestUpPeakPickupUsesLobby(t *testing.T) {
 	}
 }
 
-func TestRepeatedDirectionalCallsGroupPickupAndPreserveFirstWait(t *testing.T) {
+func TestRepeatedDirectionalCallsGroupPickupAndPreserveIndividualWait(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
 	s.AutoMode = false
 	car := s.Cars[0]
@@ -943,18 +943,22 @@ func TestRepeatedDirectionalCallsGroupPickupAndPreserveFirstWait(t *testing.T) {
 	}
 	firstAssignedTick := s.waitingCalls[0].AssignedTick
 
+	s.Tick = 7
 	s.CallCarDirectional(3, "up")
 
 	if len(s.waitingCalls) != 2 {
 		t.Fatalf("waiting calls = %d, want 2 calls grouped at one pickup", len(s.waitingCalls))
 	}
 	for _, call := range s.waitingCalls {
-		if call.AssignedTick != firstAssignedTick {
-			t.Fatalf("assigned tick = %d, want first assignment tick %d", call.AssignedTick, firstAssignedTick)
-		}
 		if call.PickupFloor != 3 || call.Direction != "up" {
 			t.Fatalf("unexpected grouped call: %+v", call)
 		}
+	}
+	if s.waitingCalls[0].AssignedTick != firstAssignedTick {
+		t.Fatalf("first assigned tick = %d, want %d", s.waitingCalls[0].AssignedTick, firstAssignedTick)
+	}
+	if s.waitingCalls[1].AssignedTick != s.Tick {
+		t.Fatalf("second assigned tick = %d, want %d", s.waitingCalls[1].AssignedTick, s.Tick)
 	}
 
 	pickupCount := 0
@@ -991,7 +995,7 @@ func TestRepeatedDirectionalCallsSpreadAcrossAvailableCars(t *testing.T) {
 	}
 }
 
-func TestGroupedCallWaitUsesFirstCallAndArrivalTick(t *testing.T) {
+func TestGroupedCallWaitUsesIndividualCallAndSharedArrivalTick(t *testing.T) {
 	s := NewSimWithMetrics(8, 1, "")
 	s.AutoMode = false
 	s.Tick = 15
@@ -1009,10 +1013,11 @@ func TestGroupedCallWaitUsesFirstCallAndArrivalTick(t *testing.T) {
 	if len(s.waitingCalls) != 2 {
 		t.Fatalf("waiting calls = %d, want 2 matching calls", len(s.waitingCalls))
 	}
-	for _, call := range s.waitingCalls {
-		if call.AssignedTick != 15 {
-			t.Fatalf("assigned tick = %d, want 15", call.AssignedTick)
-		}
+	if s.waitingCalls[0].AssignedTick != 15 {
+		t.Fatalf("first assigned tick = %d, want 15", s.waitingCalls[0].AssignedTick)
+	}
+	if s.waitingCalls[1].AssignedTick != 23 {
+		t.Fatalf("second assigned tick = %d, want 23", s.waitingCalls[1].AssignedTick)
 	}
 
 	s.Cars[0].CurFloor = 3
@@ -1021,10 +1026,17 @@ func TestGroupedCallWaitUsesFirstCallAndArrivalTick(t *testing.T) {
 	if len(s.pendingTrips) != 2 {
 		t.Fatalf("pending trips = %d, want 2 destination trips", len(s.pendingTrips))
 	}
+	if s.pendingTrips[0].RequestTick != 15 {
+		t.Fatalf("first request tick = %d, want 15", s.pendingTrips[0].RequestTick)
+	}
+	if s.pendingTrips[1].RequestTick != 23 {
+		t.Fatalf("second request tick = %d, want 23", s.pendingTrips[1].RequestTick)
+	}
 	for _, trip := range s.pendingTrips {
 		waitTicks := trip.PickupTick - trip.RequestTick
-		if waitTicks != 15 {
-			t.Fatalf("grouped wait ticks = %d, want 15", waitTicks)
+		expectedWaitTicks := 30 - trip.RequestTick
+		if waitTicks != expectedWaitTicks {
+			t.Fatalf("grouped wait ticks = %d, want %d", waitTicks, expectedWaitTicks)
 		}
 	}
 }
