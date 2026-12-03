@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,10 +30,11 @@ type Server struct {
 }
 
 type configRequest struct {
-	NumFloors int               `json:"numFloors"`
-	NumCars   int               `json:"numCars"`
-	Zones     []simulation.Zone `json:"zones"`
-	Occupancy []int             `json:"occupancy"`
+	NumFloors           int               `json:"numFloors"`
+	NumCars             int               `json:"numCars"`
+	Zones               []simulation.Zone `json:"zones"`
+	Occupancy           []int             `json:"occupancy"`
+	AveragePersonWeight float64           `json:"averagePersonWeight"`
 }
 
 type callRequest struct {
@@ -90,6 +92,15 @@ type compareScenarioResult struct {
 type compareResponse struct {
 	CompletedTripsTarget int                     `json:"completedTripsTarget"`
 	Scenarios            []compareScenarioResult `json:"scenarios"`
+}
+
+type reportResponse struct {
+	Timestamp   string                           `json:"timestamp"`
+	Filename    string                           `json:"filename"`
+	Text        string                           `json:"text"`
+	Metrics     simulation.MetricsSnapshot       `json:"metrics"`
+	Energy      simulation.EnergySnapshot        `json:"energy"`
+	DailyEnergy []simulation.DailyEnergySnapshot `json:"dailyEnergy"`
 }
 
 type eventEnvelope struct {
@@ -154,6 +165,7 @@ func NewServer(sim *simulation.Simulation, tickInterval time.Duration) *Server {
 	mux.HandleFunc("/api/emergency", server.handleEmergencyMode)
 	mux.HandleFunc("/api/firefighter-call", server.handleFirefighterCall)
 	mux.HandleFunc("/api/cars/", server.handleCarStatus)
+	mux.HandleFunc("/api/report", server.handleGenerateReport)
 	mux.HandleFunc("/ws", server.handleWebSocket)
 	mux.HandleFunc("/health", server.handleHealth)
 
@@ -216,8 +228,16 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
+	if request.AveragePersonWeight > 0 {
+		if request.AveragePersonWeight < 20 || request.AveragePersonWeight > 250 {
+			http.Error(w, "averagePersonWeight must be between 20 and 250 kg", http.StatusBadRequest)
+			return
+		}
+	}
 	s.sim.ConfigureBuilding(request.NumFloors, request.NumCars, request.Zones, request.Occupancy)
+	if request.AveragePersonWeight > 0 {
+		s.sim.ConfigureAveragePersonWeight(request.AveragePersonWeight)
+	}
 	snapshot := s.sim.Snapshot()
 	s.broadcast("config_updated", snapshot)
 
@@ -504,6 +524,91 @@ func (s *Server) handleTriggerOverload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"trigger": "overload", "target": "next_car_to_stop", "snapshot": snapshot})
+}
+
+func (s *Server) handleGenerateReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	timestamp := time.Now().UTC().Format("2006-01-02T15-04-05Z")
+	filename := fmt.Sprintf("elevator-report-%s.txt", timestamp)
+	snapshot := s.sim.Snapshot()
+	energy := s.sim.EnergySnapshot()
+	dailyEnergy := s.sim.DailyEnergySnapshots()
+
+	var text strings.Builder
+	fmt.Fprintln(&text, "Elevator Simulation Report")
+	fmt.Fprintf(&text, "Timestamp: %s\n", timestamp)
+	fmt.Fprintf(&text, "Building: %d floors, %d cars\n", snapshot.NumFloors, len(snapshot.Cars))
+	fmt.Fprintf(&text, "Average person weight: %.1f kg\n", energy.AveragePersonKg)
+	fmt.Fprintln(&text)
+	fmt.Fprintln(&text, "Aggregate Metrics")
+	fmt.Fprintf(&text, "Completed trips: %d\n", snapshot.Metrics.Aggregate.CompletedTrips)
+	fmt.Fprintf(&text, "Average wait: %.1f seconds\n", snapshot.Metrics.Aggregate.AverageWaitSeconds)
+	fmt.Fprintf(&text, "Average travel: %.1f seconds\n", snapshot.Metrics.Aggregate.AverageTravelSeconds)
+	fmt.Fprintf(&text, "Median wait: %.1f seconds\n", snapshot.Metrics.Aggregate.MedianWaitSeconds)
+	fmt.Fprintf(&text, "95th percentile wait: %.1f seconds\n", snapshot.Metrics.Aggregate.P95WaitSeconds)
+	fmt.Fprintf(&text, "Median travel: %.1f seconds\n", snapshot.Metrics.Aggregate.MedianTravelSeconds)
+	fmt.Fprintf(&text, "95th percentile travel: %.1f seconds\n", snapshot.Metrics.Aggregate.P95TravelSeconds)
+	fmt.Fprintf(&text, "Throughput: %d trips/minute\n", snapshot.Metrics.Aggregate.ThroughputTripsPerMinute)
+	fmt.Fprintf(&text, "Peak throughput: %d trips/minute\n", snapshot.Metrics.Aggregate.PeakThroughputTripsPerMinute)
+	fmt.Fprintln(&text)
+	fmt.Fprintln(&text, "Per-Car Metrics")
+	for _, car := range snapshot.Metrics.Cars {
+		fmt.Fprintf(&text, "Car %d: %d trips, %.1f s avg wait, %.1f s avg travel, %.1f s median wait, %.1f s p95 wait, %.1f s median travel, %.1f s p95 travel, %d trips/min, %d peak trips/min\n",
+			car.CarID,
+			car.CompletedTrips,
+			car.AverageWaitSeconds,
+			car.AverageTravelSeconds,
+			car.MedianWaitSeconds,
+			car.P95WaitSeconds,
+			car.MedianTravelSeconds,
+			car.P95TravelSeconds,
+			car.ThroughputTripsPerMinute,
+			car.PeakThroughputTripsPerMinute,
+		)
+	}
+	fmt.Fprintln(&text)
+	fmt.Fprintln(&text, "Energy (Current 24-Hour Day)")
+	fmt.Fprintf(&text, "Day: %d\n", energy.Day)
+	fmt.Fprintf(&text, "Total energy used: %.3f kWh\n", energy.TotalKWh)
+	fmt.Fprintf(&text, "Energy cost: $%.2f\n", energy.Cost)
+	fmt.Fprintf(&text, "Tariff: $0.14/kWh up to 60 kWh; $0.182/kWh above 60 kWh\n")
+	for _, car := range energy.Cars {
+		fmt.Fprintf(&text, "Car %d energy: %.3f kWh\n", car.CarID, car.EnergyKWh)
+	}
+	if len(dailyEnergy) > 0 {
+		fmt.Fprintln(&text)
+		fmt.Fprintln(&text, "Energy by Day")
+		for _, day := range dailyEnergy {
+			fmt.Fprintf(&text, "Day %d: %.3f kWh, $%.2f\n", day.Day, day.TotalKWh, day.Cost)
+			for _, car := range day.Cars {
+				fmt.Fprintf(&text, "  Car %d: %.3f kWh\n", car.CarID, car.EnergyKWh)
+			}
+		}
+	}
+	fmt.Fprintln(&text)
+	fmt.Fprintln(&text, "Energy Assumptions")
+	fmt.Fprintln(&text, "ISO 25745-based modeled assumptions: 3 m floor height, 1,200 kg tare mass, 78% motor efficiency, 35% regenerative efficiency for downward travel, 0.35 kW standby load, 0.10 kW door load.")
+
+	reportText := text.String()
+	if err := os.WriteFile(filename, []byte(reportText), 0o644); err != nil {
+		http.Error(w, "failed to save report", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(reportResponse{
+		Timestamp:   timestamp,
+		Filename:    filename,
+		Text:        reportText,
+		Metrics:     snapshot.Metrics,
+		Energy:      energy,
+		DailyEnergy: dailyEnergy,
+	})
 }
 
 func (s *Server) handleEmergencyMode(w http.ResponseWriter, r *http.Request) {

@@ -43,6 +43,7 @@ type Snapshot struct {
 	NumFloors             int             `json:"numFloors"`
 	Cars                  []CarState      `json:"cars"`
 	Metrics               MetricsSnapshot `json:"metrics"`
+	AveragePersonWeight   float64         `json:"averagePersonWeight"`
 	AutoMode              bool            `json:"autoMode"`
 	MinAutoCalls          int             `json:"minAutoCalls"`
 	MaxAutoCalls          int             `json:"maxAutoCalls"`
@@ -95,17 +96,29 @@ type Simulation struct {
 	powerFailureDone    map[int]bool
 	powerFailureStandby int
 	fireServiceAccess   map[int]bool
+	averagePersonWeight float64
+	dailyEnergy         map[int]map[int]float64
 }
 
 const (
-	defaultCarRatedLoad = 12
-	defaultOverloadAge  = 4
-	idleCarWeightBias   = 1
-	emergencyModeNone   = "none"
-	emergencyModeFire   = "fire_recall"
-	emergencyModePower  = "power_failure"
-	assumedFloorHeight  = 10
-	highRiseThresholdFt = 120
+	defaultCarRatedLoad          = 12
+	defaultOverloadAge           = 4
+	idleCarWeightBias            = 1
+	emergencyModeNone            = "none"
+	emergencyModeFire            = "fire_recall"
+	emergencyModePower           = "power_failure"
+	assumedFloorHeight           = 10
+	highRiseThresholdFt          = 120
+	averagePersonWeightDefaultKg = 75
+	simulatedSecondsPerTick      = 5
+	simulatedTicksPerDay         = 24 * 60 * 60 / simulatedSecondsPerTick
+	energyTareKg                 = 1200
+	energyFloorHeightMeters      = 3
+	energyMotorEfficiency        = 0.78
+	energyStandbyKw              = 0.35
+	energyDoorKw                 = 0.10
+	energyRegenerationEfficiency = 0.35
+	energyOverageThresholdKWh    = 60.0
 )
 
 type waitingCall struct {
@@ -162,6 +175,26 @@ type MetricsSnapshot struct {
 	Cars      []CarMetrics  `json:"cars"`
 }
 
+type CarEnergySnapshot struct {
+	CarID     int     `json:"carId"`
+	EnergyKWh float64 `json:"energyKWh"`
+}
+
+type EnergySnapshot struct {
+	Day             int                 `json:"day"`
+	TotalKWh        float64             `json:"totalKWh"`
+	Cost            float64             `json:"cost"`
+	Cars            []CarEnergySnapshot `json:"cars"`
+	AveragePersonKg float64             `json:"averagePersonKg"`
+}
+
+type DailyEnergySnapshot struct {
+	Day      int                 `json:"day"`
+	TotalKWh float64             `json:"totalKWh"`
+	Cost     float64             `json:"cost"`
+	Cars     []CarEnergySnapshot `json:"cars"`
+}
+
 func TicksToSeconds(curTicks int) int {
 	return curTicks * 5
 }
@@ -192,6 +225,8 @@ func NewSimWithMetrics(floors int, cars int, metricsPath string) *Simulation {
 		fireRecallFloor:     1,
 		powerFailureDone:    make(map[int]bool),
 		fireServiceAccess:   make(map[int]bool),
+		averagePersonWeight: averagePersonWeightDefaultKg,
+		dailyEnergy:         make(map[int]map[int]float64),
 	}
 	s.Configure(floors, cars)
 	return s
@@ -212,6 +247,8 @@ func NewTransientSim(floors int, cars int) *Simulation {
 		fireRecallFloor:     1,
 		powerFailureDone:    make(map[int]bool),
 		fireServiceAccess:   make(map[int]bool),
+		averagePersonWeight: averagePersonWeightDefaultKg,
+		dailyEnergy:         make(map[int]map[int]float64),
 	}
 	s.Configure(floors, cars)
 	return s
@@ -278,6 +315,7 @@ func (s *Simulation) ConfigureBuilding(floors int, cars int, zones []Zone, occup
 	s.powerFailureDone = make(map[int]bool)
 	s.powerFailureStandby = 0
 	s.fireServiceAccess = make(map[int]bool)
+	s.dailyEnergy = make(map[int]map[int]float64)
 	if reconfiguring {
 		s.completedTrips = nil
 		s.totalCompletedTrips = make(map[int]int)
@@ -403,13 +441,149 @@ func (s *Simulation) recordComplianceEventLocked(status string, details map[stri
 	s.Logger.Record(s.Tick, "compliance_event", payload)
 }
 
+func (s *Simulation) ConfigureAveragePersonWeight(weightKg float64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if weightKg < 20 || weightKg > 250 {
+		return false
+	}
+	s.averagePersonWeight = weightKg
+	return true
+}
+
+func (s *Simulation) carFloorsLocked() map[int]int {
+	floors := make(map[int]int)
+	for index, car := range s.Cars {
+		if car != nil {
+			floors[index+1] = car.CurFloor
+		}
+	}
+	return floors
+}
+
+func (s *Simulation) currentEnergyDayLocked() int {
+	if s.Tick < 0 {
+		return 1
+	}
+	return s.Tick/simulatedTicksPerDay + 1
+}
+
+func (s *Simulation) recordEnergyTickLocked(floorsBefore map[int]int) {
+	if s.dailyEnergy == nil {
+		s.dailyEnergy = make(map[int]map[int]float64)
+	}
+	day := s.currentEnergyDayLocked()
+	dayEnergy := s.dailyEnergy[day]
+	if dayEnergy == nil {
+		dayEnergy = make(map[int]float64)
+		s.dailyEnergy[day] = dayEnergy
+	}
+
+	averageWeight := s.averagePersonWeight
+	if averageWeight <= 0 {
+		averageWeight = averagePersonWeightDefaultKg
+	}
+
+	for index, car := range s.Cars {
+		if car == nil {
+			continue
+		}
+		carID := index + 1
+		seconds := float64(simulatedSecondsPerTick)
+		kWh := energyStandbyKw * seconds / 3600
+
+		if car.State == models.DoorsOpening || car.State == models.DoorsClosing {
+			kWh += energyDoorKw * seconds / 3600
+		}
+
+		if beforeFloor, ok := floorsBefore[carID]; ok && beforeFloor != car.CurFloor {
+			floorDeltaSigned := car.CurFloor - beforeFloor
+			floorDelta := floorDeltaSigned
+			if floorDelta < 0 {
+				floorDelta = -floorDelta
+			}
+			passengerKg := float64(car.CurrentLoad) * averageWeight
+			massKg := float64(energyTareKg) + passengerKg
+			potentialJoules := massKg * 9.81 * float64(floorDelta*energyFloorHeightMeters)
+			if floorDeltaSigned < 0 {
+				potentialJoules *= 1 - energyRegenerationEfficiency
+			} else {
+				potentialJoules /= energyMotorEfficiency
+			}
+			kWh += potentialJoules / 3600000
+		}
+
+		dayEnergy[carID] += kWh
+	}
+}
+
+func (s *Simulation) EnergySnapshot() EnergySnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	day := s.currentEnergyDayLocked()
+	return s.energySnapshotLocked(day)
+}
+
+func (s *Simulation) DailyEnergySnapshots() []DailyEnergySnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	days := make([]int, 0, len(s.dailyEnergy))
+	for day := range s.dailyEnergy {
+		days = append(days, day)
+	}
+	sort.Ints(days)
+	snapshots := make([]DailyEnergySnapshot, 0, len(days))
+	for _, day := range days {
+		energy := s.energySnapshotLocked(day)
+		snapshots = append(snapshots, DailyEnergySnapshot{
+			Day:      day,
+			TotalKWh: energy.TotalKWh,
+			Cost:     energy.Cost,
+			Cars:     energy.Cars,
+		})
+	}
+	return snapshots
+}
+
+func (s *Simulation) energySnapshotLocked(day int) EnergySnapshot {
+	dayEnergy := s.dailyEnergy[day]
+	cars := make([]CarEnergySnapshot, 0, len(s.Cars))
+	total := 0.0
+	for index := range s.Cars {
+		if s.Cars[index] == nil {
+			continue
+		}
+		carID := index + 1
+		kWh := dayEnergy[carID]
+		cars = append(cars, CarEnergySnapshot{CarID: carID, EnergyKWh: kWh})
+		total += kWh
+	}
+	rate := 0.14
+	if total > energyOverageThresholdKWh {
+		rate = 0.182
+	}
+	averageWeight := s.averagePersonWeight
+	if averageWeight <= 0 {
+		averageWeight = averagePersonWeightDefaultKg
+	}
+	return EnergySnapshot{
+		Day:             day,
+		TotalKWh:        total,
+		Cost:            total * rate,
+		Cars:            cars,
+		AveragePersonKg: averageWeight,
+	}
+}
+
 func (s *Simulation) AdvanceTick() []ArrivalEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	arrivals := make([]ArrivalEvent, 0)
+	floorsBefore := s.carFloorsLocked()
 	if s.isEmergencyModeActive() {
 		s.advanceEmergencyTick()
+		s.recordEnergyTickLocked(floorsBefore)
 		s.Tick += 1
 		return arrivals
 	}
@@ -496,6 +670,7 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 			}
 		}
 	}
+	s.recordEnergyTickLocked(floorsBefore)
 	s.Tick += 1
 	return arrivals
 }
@@ -1861,6 +2036,7 @@ func (s *Simulation) Snapshot() Snapshot {
 		NumFloors:             s.NumFloors,
 		Cars:                  cars,
 		Metrics:               s.metricsSnapshot(),
+		AveragePersonWeight:   s.averagePersonWeight,
 		AutoMode:              s.AutoMode,
 		MinAutoCalls:          s.MinAutoCalls,
 		MaxAutoCalls:          s.MaxAutoCalls,

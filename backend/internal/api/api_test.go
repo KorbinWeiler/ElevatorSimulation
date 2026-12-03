@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -95,4 +97,39 @@ func TestHandleFirefighterCallRejectsOutsideEmergencyModes(t *testing.T) {
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusConflict)
 	}
+}
+
+func TestHandleGenerateReport(t *testing.T) {
+	sim := simulation.NewTransientSim(8, 3)
+	server := NewServer(sim, time.Second)
+	request := httptest.NewRequest(http.MethodPost, "/api/report", nil)
+	recorder := httptest.NewRecorder()
+
+	server.httpServer.Handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	var report struct {
+		Filename string `json:"filename"`
+		Text     string `json:"text"`
+		Energy   struct {
+			Cars []struct {
+				CarID int `json:"carId"`
+			} `json:"cars"`
+		} `json:"energy"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &report); err != nil {
+		t.Fatalf("invalid report JSON: %v", err)
+	}
+	if report.Filename == "" {
+		t.Fatal("report filename should not be empty")
+	}
+	if !strings.Contains(report.Text, "Aggregate Metrics") || !strings.Contains(report.Text, "Energy (Current 24-Hour Day)") {
+		t.Fatalf("report text missing required sections:\n%s", report.Text)
+	}
+	if len(report.Energy.Cars) != 3 {
+		t.Fatalf("energy per-car count = %d, want 3", len(report.Energy.Cars))
+	}
+	_ = os.Remove(report.Filename)
 }

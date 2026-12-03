@@ -106,6 +106,8 @@ function App() {
   const [occupancy, setOccupancy] = useState(DEFAULT_OCCUPANCY)
   const [draftFloors, setDraftFloors] = useState(DEFAULT_FLOORS)
   const [draftFloorsInput, setDraftFloorsInput] = useState(String(DEFAULT_FLOORS))
+  const [averagePersonWeight, setAveragePersonWeight] = useState(75)
+  const [averagePersonWeightInput, setAveragePersonWeightInput] = useState('75')
   const [zoneCount, setZoneCount] = useState(2)
   const [speed, setSpeed] = useState(1)
   const [trafficMode, setTrafficMode] = useState('random')
@@ -117,6 +119,9 @@ function App() {
   const [comparisonResults, setComparisonResults] = useState([])
   const [comparisonModalOpen, setComparisonModalOpen] = useState(false)
   const [comparing, setComparing] = useState(false)
+  const [report, setReport] = useState(null)
+  const [reportModalOpen, setReportModalOpen] = useState(false)
+  const [generatingReport, setGeneratingReport] = useState(false)
   const [queuedDoorTrigger, setQueuedDoorTrigger] = useState(false)
   const [queuedOverloadTrigger, setQueuedOverloadTrigger] = useState(false)
   const [emergencyMode, setEmergencyMode] = useState('none')
@@ -296,6 +301,7 @@ function App() {
           numCars: nextCars,
           zones,
           occupancy,
+          averagePersonWeight: Math.max(20, Math.min(250, Number(averagePersonWeightInput) || averagePersonWeight)),
         }),
       })
 
@@ -310,6 +316,8 @@ function App() {
       setZones(snapshot.zones)
       setOccupancy(snapshot.occupancy)
       setDraftFloors(snapshot.numFloors)
+      setAveragePersonWeight(snapshot.averagePersonWeight ?? 75)
+      setAveragePersonWeightInput(String(snapshot.averagePersonWeight ?? 75))
       setPendingCalls([])
     } catch (error) {
       setApiError(error instanceof Error ? error.message : 'Failed to update configuration')
@@ -449,6 +457,35 @@ function App() {
     }
   }
 
+  const generateReport = async () => {
+    try {
+      setGeneratingReport(true)
+      setApiError('')
+      const response = await fetch('/api/report', { method: 'POST' })
+      if (!response.ok) {
+        const message = await response.text()
+        throw new Error(message || `Failed to generate report (${response.status})`)
+      }
+      const result = await response.json()
+      setReport(result)
+      setReportModalOpen(true)
+
+      const blob = new Blob([result.text], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = result.filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Failed to generate report')
+    } finally {
+      setGeneratingReport(false)
+    }
+  }
+
   useEffect(() => {
     if (!comparisonModalOpen) return undefined
 
@@ -522,6 +559,8 @@ function App() {
           setOccupancy(data.occupancy)
           setDraftFloors(data.numFloors)
           setDraftFloorsInput(String(data.numFloors))
+          setAveragePersonWeight(data.averagePersonWeight ?? 75)
+          setAveragePersonWeightInput(String(data.averagePersonWeight ?? 75))
           setSpeed(data.speed ?? 1)
           setTrafficMode(data.trafficMode ?? 'random')
           setFirefighterTargetFloor((current) => Math.max(1, Math.min(data.numFloors, current || 1)))
@@ -600,6 +639,22 @@ function App() {
                 value={draftFloorsInput}
                 onChange={(event) => setDraftFloorsInput(event.target.value)}
                 onBlur={(event) => resizeFloorConfig(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Average person weight (kg)</span>
+              <input
+                name="averagePersonWeight"
+                type="number"
+                min="20"
+                max="250"
+                value={averagePersonWeightInput}
+                onChange={(event) => setAveragePersonWeightInput(event.target.value)}
+                onBlur={(event) => {
+                  const value = Math.max(20, Math.min(250, Number(event.target.value) || 75))
+                  setAveragePersonWeight(value)
+                  setAveragePersonWeightInput(String(value))
+                }}
               />
             </label>
             <details className="building-config">
@@ -905,6 +960,14 @@ function App() {
           <button
             className="run-button"
             type="button"
+            onClick={generateReport}
+            disabled={generatingReport}
+          >
+            {generatingReport ? 'Generating…' : 'Generate report'}
+          </button>
+          <button
+            className="run-button"
+            type="button"
             onClick={() => setShouldConnect((value) => !value)}
           >
             {shouldConnect ? 'Disconnect' : 'Reconnect'}
@@ -942,6 +1005,33 @@ function App() {
             ))}
           </div>
         </section>
+
+        {reportModalOpen && report && (
+          <div
+            className="report-modal-backdrop"
+            onClick={() => setReportModalOpen(false)}
+            aria-hidden="true"
+          >
+            <section
+              className="report-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Elevator report"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <header className="report-modal-header">
+                <div>
+                  <p className="eyebrow">GENERATED REPORT</p>
+                  <h3>{report.filename}</h3>
+                </div>
+                <button type="button" onClick={() => setReportModalOpen(false)} aria-label="Close report">
+                  Close
+                </button>
+              </header>
+              <pre className="report-content">{report.text}</pre>
+            </section>
+          </div>
+        )}
 
         {comparisonModalOpen && comparisonResults.length > 0 && (
           <div

@@ -682,6 +682,66 @@
   cursor: pointer;
 }
 
+.report-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 21;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 18, 14, .42);
+}
+
+.report-modal {
+  width: min(760px, 100%);
+  max-height: min(84vh, 860px);
+  overflow: hidden;
+  padding: 12px;
+  border: 1px solid #cfd4c8;
+  border-radius: 12px;
+  background: #f7f9f3;
+}
+
+.report-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.report-modal-header h3 {
+  margin: 2px 0 0;
+  color: #2a2e27;
+  font-size: 15px;
+  word-break: break-word;
+}
+
+.report-modal-header button {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #d2d7cc;
+  border-radius: 6px;
+  background: white;
+  color: #5d6457;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.report-content {
+  max-height: calc(min(84vh, 860px) - 70px);
+  overflow: auto;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid #d7dbd1;
+  border-radius: 8px;
+  background: white;
+  color: #3e4438;
+  font: 12px/1.55 monospace;
+  white-space: pre-wrap;
+}
+
 .building {
   position: relative;
   min-height: 0;

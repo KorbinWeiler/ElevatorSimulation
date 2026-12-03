@@ -18,6 +18,7 @@ This is an educational elevator-operation simulator. It is intended to demonstra
 | Traffic mode | Random | Avoids directional bias when no stakeholder-selected peak or lunch scenario is active. |
 | Fire recall floor | 1 | Uses the conventional lobby/exit level while allowing the UI to set a valid alternate floor in the configured building. |
 | High-rise height approximation | 10 ft per floor, threshold 120 ft | Uses a fixed, visible approximation because the simulator does not collect measured building elevations. It is not a final IBC height determination. |
+| Average person weight | 75 kg | Provides a configurable, repeatable ISO 25745-based passenger-load input; it is a modeling default, not a local demographic measurement. |
 
 The UI accepts 2 or more floors and 1 to 8 cars. A building is estimated to be high-rise when `(floors - 1) * 10 ft > 120 ft`. The floor-count approximation makes the distinction selectable and testable in a demo; it does not replace an architectural elevation calculation.
 
@@ -103,6 +104,16 @@ The UI snapshot exposes the effective mode, call interval, burst size, and a sho
 
 The model does not simulate passenger weights or individual passenger decisions, physical interlocks, braking, ropes, governors, smoke spread, seismic operation, hoistway construction, lobbies, or emergency communications. **Rationale:** these are physical or human factors that require additional inputs and domain-specific models, and excluding them keeps the assumptions document within observable code behavior.
 
+## Energy Calculation
+
+- A 24-hour simulation day is 17,280 ticks because each tick represents 5 seconds. **Rationale:** this creates a deterministic daily reset independent of wall-clock processing speed.
+- Energy is calculated per car and reported for the current day and all simulated days. **Rationale:** day-by-day tracking avoids presenting lifetime energy as a 24-hour demand.
+- ISO 25745 modeling assumptions include 3 m between floors, 1,200 kg car tare mass, 75 kg default average person weight, 78% motor efficiency, and 35% regenerative efficiency for downward travel. **Rationale:** these standardized-class estimation inputs provide a transparent approximation where no project-specific elevator data is configured.
+- Base standby load is 0.35 kW and door operation adds 0.10 kW while the car is opening or closing. **Rationale:** these fixed operating loads keep idle, door, and movement energy distinguishable in a software model.
+- Vertical movement energy is based on potential energy: `(tare mass + occupied passenger mass) x 9.81 x floor distance / efficiency`. **Rationale:** this is a physically grounded estimate suitable for relative per-car comparison.
+- Energy cost is $0.14/kWh for total daily usage up to 60 kWh. Above 60 kWh, the modeled daily rate is $0.182/kWh, the $0.14 rate plus 30%, applied to the usage according to the selected tariff interpretation. **Rationale:** 60 kWh is roughly the daily average for assume 20000 kWh yearly usage. $0.14 is roughly the U.S. national average commercial energy cost.
+- Energy does not appear in the live frontend metrics. **Rationale:** it is report-focused information rather than a continuously visible elevator operating metric.
+
 ## Code-Reference Scope
 
 The source contains operational references to:
@@ -111,5 +122,6 @@ The source contains operational references to:
 - IBC 3003.
 - IBC 3007. 
 - ASME A17.1 2.27.2.
+- ISO 25745
 
 These references describe selected modeled behaviors only. The simulator does not certify compliance. **Rationale:** it has no measured building, equipment, electrical, or construction inputs with which to perform a code determination. Local code editions and amendments require review by a licensed professional and the authority having jurisdiction. **Rationale:** adopted requirements and project conditions control actual compliance beyond the defaults in this simulator.

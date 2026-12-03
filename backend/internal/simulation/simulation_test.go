@@ -1501,6 +1501,50 @@ func TestPowerFailureUsesDesignatedLandingAndLeavesOneStandbyCarOperable(t *test
 	}
 }
 
+func TestEnergyUsageTracksPerCarAndResetsByDay(t *testing.T) {
+	s := NewTransientSim(8, 2)
+	s.ConfigureAveragePersonWeight(80)
+
+	s.Cars[0].CurFloor = 1
+	s.Cars[1].CurFloor = 1
+	for i := 0; i < 10; i++ {
+		s.AdvanceTick()
+	}
+	energy := s.EnergySnapshot()
+	if energy.TotalKWh <= 0 {
+		t.Fatal("expected standby energy usage")
+	}
+	if len(energy.Cars) != 2 {
+		t.Fatalf("energy car count = %d, want 2", len(energy.Cars))
+	}
+	if energy.AveragePersonKg != 80 {
+		t.Fatalf("average person weight = %.1f, want 80", energy.AveragePersonKg)
+	}
+
+	s.Tick = simulatedTicksPerDay
+	s.recordEnergyTickLocked(s.carFloorsLocked())
+	dayTwo := s.EnergySnapshot()
+	if dayTwo.Day != 2 {
+		t.Fatalf("energy day = %d, want 2", dayTwo.Day)
+	}
+}
+
+func TestEnergyCostOverageStartsAbove60KWh(t *testing.T) {
+	s := NewTransientSim(8, 1)
+	s.dailyEnergy[1] = map[int]float64{1: 60}
+	atThreshold := s.energySnapshotLocked(1)
+	if atThreshold.Cost != 60*0.14 {
+		t.Fatalf("cost at 60 kWh = %.3f, want %.3f", atThreshold.Cost, 60*0.14)
+	}
+
+	s.dailyEnergy[1][1] = 60.01
+	overThreshold := s.energySnapshotLocked(1)
+	wantOverThresholdCost := 60.01 * 0.182
+	if overThreshold.Cost < wantOverThresholdCost-0.000001 || overThreshold.Cost > wantOverThresholdCost+0.000001 {
+		t.Fatalf("cost at 60.01 kWh = %.3f, want %.3f", overThreshold.Cost, 60.01*0.182)
+	}
+}
+
 func TestClearEmergencyModeResetsCarsToIdle(t *testing.T) {
 	car := &elevator.Elevator{
 		CurFloor: 4,
