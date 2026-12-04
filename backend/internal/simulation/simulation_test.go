@@ -68,6 +68,38 @@ func TestSnapshotIncludesActiveAssignmentsByCar(t *testing.T) {
 	}
 }
 
+func TestSnapshotIncludesElevatorDestinations(t *testing.T) {
+	s := &Simulation{
+		NumFloors: 8,
+		Cars: []*elevator.Elevator{
+			{
+				CurFloor: 4,
+				State:    models.MovingUp,
+				Queue: []models.ElevatorInstruction{
+					{NewState: models.MovingUp, Floor: 5},
+					{NewState: models.DoorsOpening, Floor: 5, Phase: "pickup"},
+					{NewState: models.MovingUp, Floor: 7},
+					{NewState: models.DoorsOpening, Floor: 7, Phase: "dropoff"},
+				},
+			},
+		},
+	}
+
+	snapshot := s.Snapshot()
+	if len(snapshot.Cars) != 1 {
+		t.Fatalf("snapshot cars = %d, want 1", len(snapshot.Cars))
+	}
+	destinations := snapshot.Cars[0].Destinations
+	if len(destinations) != 2 ||
+		destinations[0].Floor != 5 || destinations[0].Type != "pickup" ||
+		destinations[1].Floor != 7 || destinations[1].Type != "dropoff" {
+		t.Fatalf("car destinations = %v, want [5 7]", destinations)
+	}
+	if snapshot.Cars[0].NextPickupFloor != 5 {
+		t.Fatalf("next pickup floor = %d, want 5", snapshot.Cars[0].NextPickupFloor)
+	}
+}
+
 func TestAggregateWaitAndTravelAreAverageOfCarAverages(t *testing.T) {
 	s := NewSimWithMetrics(8, 2, "")
 	s.Tick = 12
@@ -800,7 +832,7 @@ func TestMovingDownCarCanServeUpCallBelowForBalancedDispatch(t *testing.T) {
 	}
 }
 
-func TestIdleCarGetsSlightDispatchPreference(t *testing.T) {
+func TestForwardMovingCarGetsPickupPreferenceOverIdleCar(t *testing.T) {
 	idleCar := &elevator.Elevator{CurFloor: 2, State: models.Idle}
 	movingCar := &elevator.Elevator{
 		CurFloor: 4,
@@ -822,8 +854,80 @@ func TestIdleCarGetsSlightDispatchPreference(t *testing.T) {
 	if len(s.waitingCalls) != 1 {
 		t.Fatalf("waiting calls = %d, want 1", len(s.waitingCalls))
 	}
-	if s.waitingCalls[0].CarID != 1 {
-		t.Fatalf("assigned car id = %d, want idle car 1", s.waitingCalls[0].CarID)
+	if s.waitingCalls[0].CarID != 2 {
+		t.Fatalf("assigned car id = %d, want forward moving car 2", s.waitingCalls[0].CarID)
+	}
+}
+
+func TestPickupAheadOfMovingCarIsInsertedBeforeExistingStop(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 4,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 5, Duration: 2},
+			{NewState: models.MovingUp, Floor: 6, Duration: 2},
+			{NewState: models.MovingUp, Floor: 7, Duration: 2},
+			{NewState: models.DoorsOpening, Floor: 7, Duration: 4, Phase: "dropoff"},
+		},
+	}
+	s := &Simulation{Cars: []*elevator.Elevator{car}, NumFloors: 8}
+
+	s.addPickupRoute(car, 6, 42)
+
+	pickupIndex := -1
+	stopIndex := -1
+	for index, instruction := range car.Queue {
+		if instruction.NewState == models.DoorsOpening &&
+			instruction.Floor == 6 &&
+			instruction.Phase == "pickup" {
+			pickupIndex = index
+		}
+		if instruction.NewState == models.DoorsOpening &&
+			instruction.Floor == 7 &&
+			instruction.Phase == "dropoff" {
+			stopIndex = index
+		}
+	}
+	if pickupIndex == -1 {
+		t.Fatal("pickup at floor 6 was not added")
+	}
+	if stopIndex == -1 {
+		t.Fatal("existing floor 7 stop was removed")
+	}
+	if pickupIndex > stopIndex {
+		t.Fatalf("pickup index = %d, existing stop index = %d; pickup should come first", pickupIndex, stopIndex)
+	}
+}
+
+func TestDispatchPrefersCloserCarInCallDirection(t *testing.T) {
+	upCar := &elevator.Elevator{
+		CurFloor: 2,
+		State:    models.MovingUp,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 3, Duration: 2},
+			{NewState: models.MovingUp, Floor: 4, Duration: 2},
+		},
+	}
+	downCar := &elevator.Elevator{
+		CurFloor: 7,
+		State:    models.MovingDown,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingDown, Floor: 6, Duration: 2},
+			{NewState: models.MovingDown, Floor: 5, Duration: 2},
+		},
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{upCar, downCar},
+		NumFloors: 8,
+		AutoMode:  false,
+		Logger:    &logger.Logger{},
+	}
+
+	if !s.CallCarDirectional(5, "up") {
+		t.Fatal("call should be assigned")
+	}
+	if s.waitingCalls[0].CarID != 2 {
+		t.Fatalf("assigned car id = %d, want closer down-moving car 2", s.waitingCalls[0].CarID)
 	}
 }
 
