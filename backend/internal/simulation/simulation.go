@@ -629,6 +629,7 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 		prevFloor := car.CurFloor
 		prevState := car.State
 		prevCounter := car.Counter
+		prevQueueLen := len(car.Queue)
 		car.UpdateElevator()
 		stopped := prevFloor != car.CurFloor || prevState != car.State
 		if stopped && (car.State == models.DoorsOpening || car.State == models.DoorsClosing) {
@@ -680,10 +681,120 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 				s.processWaitingCallsAtPickup(car, tripID, eventTick)
 			}
 		}
+
+		if prevQueueLen > 0 && len(car.Queue) == 0 {
+			s.reassignWaitingCallToBetterIdleCar(car)
+		}
 	}
 	s.recordEnergyTickLocked(floorsBefore)
 	s.Tick += 1
 	return arrivals
+}
+
+func (s *Simulation) reassignWaitingCallToBetterIdleCar(idleCar *elevator.Elevator) {
+	if idleCar == nil || len(idleCar.Queue) != 0 || idleCar.OutOfOrder || s.isCarOverloaded(idleCar) {
+		return
+	}
+	idleCarID := carID(s.Cars, idleCar)
+	if idleCarID == 0 {
+		return
+	}
+
+	assignmentsByCar := s.activeAssignmentsByCar()
+	idleAssignments := assignmentsByCar[idleCarID]
+	seenTrips := make(map[int]bool)
+	selectedIndex := -1
+	bestIdleWeight := 0
+	bestCurrentWeight := 0
+	bestCurrentAssignments := 0
+
+	for i := range s.waitingCalls {
+		call := s.waitingCalls[i]
+		if call.PickedUp || call.CarID == 0 || call.CarID == idleCarID {
+			continue
+		}
+		if seenTrips[call.PickupTripID] {
+			continue
+		}
+		seenTrips[call.PickupTripID] = true
+		if !s.canCarTakeDirectionalCall(idleCar, call.PickupFloor, call.Direction, 0, false) {
+			continue
+		}
+		currentCarID := call.CarID
+		if currentCarID < 1 || currentCarID > len(s.Cars) {
+			continue
+		}
+		currentCar := s.Cars[currentCarID-1]
+		if currentCar == nil {
+			continue
+		}
+
+		idleWeight := s.dispatchWeight(idleCar, call.PickupFloor)
+		currentWeight := s.dispatchWeight(currentCar, call.PickupFloor)
+		currentAssignments := assignmentsByCar[currentCarID]
+		betterFit := idleWeight < currentWeight ||
+			(idleWeight == currentWeight && idleAssignments < currentAssignments)
+		if !betterFit {
+			continue
+		}
+
+		if selectedIndex == -1 ||
+			idleWeight < bestIdleWeight ||
+			(idleWeight == bestIdleWeight && currentWeight > bestCurrentWeight) ||
+			(idleWeight == bestIdleWeight && currentWeight == bestCurrentWeight && currentAssignments > bestCurrentAssignments) {
+			selectedIndex = i
+			bestIdleWeight = idleWeight
+			bestCurrentWeight = currentWeight
+			bestCurrentAssignments = currentAssignments
+		}
+	}
+
+	if selectedIndex == -1 {
+		return
+	}
+
+	call := s.waitingCalls[selectedIndex]
+	currentCarID := call.CarID
+	if currentCarID < 1 || currentCarID > len(s.Cars) {
+		return
+	}
+	currentCar := s.Cars[currentCarID-1]
+	if currentCar == nil {
+		return
+	}
+
+	s.removePickupRouteFromCar(currentCar, call.PickupTripID)
+	s.addPickupRoute(idleCar, call.PickupFloor, call.PickupTripID)
+
+	for i := range s.waitingCalls {
+		if s.waitingCalls[i].CarID == currentCarID &&
+			s.waitingCalls[i].PickupTripID == call.PickupTripID &&
+			!s.waitingCalls[i].PickedUp {
+			s.waitingCalls[i].CarID = idleCarID
+		}
+	}
+
+	s.Logger.Record(s.Tick+1, "call_reassigned", map[string]interface{}{
+		"pickupFloor": call.PickupFloor,
+		"direction":   call.Direction,
+		"fromCarId":   currentCarID,
+		"toCarId":     idleCarID,
+		"pickupTrip":  call.PickupTripID,
+	})
+}
+
+func (s *Simulation) removePickupRouteFromCar(car *elevator.Elevator, pickupTripID int) {
+	if car == nil {
+		return
+	}
+	filteredQueue := make([]models.ElevatorInstruction, 0, len(car.Queue))
+	for _, instruction := range car.Queue {
+		if instruction.TripID == pickupTripID && instruction.Phase == "pickup" {
+			continue
+		}
+		filteredQueue = append(filteredQueue, instruction)
+	}
+	car.Queue = normalizeElevatorQueue(filteredQueue, car.CurFloor)
 }
 
 func (s *Simulation) update() {
@@ -1518,9 +1629,10 @@ func (s *Simulation) GenerateAutoCalls() []int {
 		return nil
 	}
 
-	calls := make([]int, 0, s.trafficBaseCallCount())
+	targetCallCount := s.trafficBaseCallCount()
+	calls := make([]int, 0, targetCallCount)
 	excluded := make(map[int]bool)
-	for len(calls) < s.trafficBaseCallCount() {
+	for len(calls) < targetCallCount {
 		pickupExclusions := excluded
 		// During directional rush periods, repeated lobby/top calls are expected, so allow reusing floors.
 		if s.effectiveTrafficMode() == "up_peak" || s.effectiveTrafficMode() == "down_peak" {

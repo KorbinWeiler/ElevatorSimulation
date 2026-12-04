@@ -264,6 +264,18 @@ func TestAutoCallDemandThrottlesAtWaitLimit(t *testing.T) {
 	}
 }
 
+func TestGenerateAutoCallsWaitForIntervalWhenNoCallsAreActive(t *testing.T) {
+	s := NewSimWithMetrics(8, 3, "")
+	s.ConfigureAutoMode(true, 1, 3)
+	s.Tick = 1
+	s.waitingCalls = nil
+	s.pendingTrips = nil
+
+	if calls := s.GenerateAutoCalls(); len(calls) != 0 {
+		t.Fatalf("generated calls = %d, want 0 outside interval", len(calls))
+	}
+}
+
 func TestDailyTrafficIncludesLowDemandWindows(t *testing.T) {
 	s := NewSimWithMetrics(8, 3, "")
 	s.TrafficMode = "daily"
@@ -672,6 +684,67 @@ func TestOverloadReassignsPickupToDifferentCar(t *testing.T) {
 	}
 	if !foundReassign {
 		t.Fatal("expected overload_reassignment operation_error log")
+	}
+}
+
+func TestIdleCarReassignsBetterWaitingCallFromAnotherCar(t *testing.T) {
+	busyCar := &elevator.Elevator{
+		CurFloor: 7,
+		State:    models.MovingUp,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.MovingUp, Floor: 8, Duration: 1, TripID: 11, Phase: "dropoff"},
+		},
+		RatedLoad: 10,
+	}
+	idleFinishingCar := &elevator.Elevator{
+		CurFloor: 4,
+		State:    models.Idle,
+		Counter:  1,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.Idle, Floor: 4, Duration: 1},
+		},
+		RatedLoad: 10,
+	}
+	s := &Simulation{
+		Cars:      []*elevator.Elevator{busyCar, idleFinishingCar},
+		NumFloors: 8,
+		Logger:    &logger.Logger{},
+		waitingCalls: []waitingCall{
+			{CarID: 1, PickupFloor: 2, Destination: 1, Direction: "down", AssignedTick: 10, PickupTripID: 70},
+		},
+	}
+	s.addPickupRoute(busyCar, 2, 70)
+
+	s.AdvanceTick()
+
+	if len(s.waitingCalls) != 1 {
+		t.Fatalf("waiting calls = %d, want 1", len(s.waitingCalls))
+	}
+	if s.waitingCalls[0].CarID != 2 {
+		t.Fatalf("reassigned car id = %d, want 2", s.waitingCalls[0].CarID)
+	}
+
+	busyStillHasPickup := false
+	for _, instruction := range busyCar.Queue {
+		if instruction.TripID == 70 && instruction.Phase == "pickup" {
+			busyStillHasPickup = true
+			break
+		}
+	}
+	if busyStillHasPickup {
+		t.Fatalf("busy car queue should remove reassigned pickup route: %+v", busyCar.Queue)
+	}
+
+	idleHasPickup := false
+	for _, instruction := range idleFinishingCar.Queue {
+		if instruction.TripID == 70 && instruction.Phase == "pickup" {
+			idleHasPickup = true
+			break
+		}
+	}
+	if !idleHasPickup {
+		t.Fatalf("idle car queue should receive reassigned pickup route: %+v", idleFinishingCar.Queue)
 	}
 }
 
