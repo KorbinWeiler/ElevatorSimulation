@@ -5,6 +5,8 @@ import (
 	"elevator-sim/internal/models"
 )
 
+const movingInstructionDuration = 1
+
 type Elevator struct {
 	CurFloor        int
 	State           models.ElevatorState
@@ -32,11 +34,11 @@ func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
 		targetFloor := instructions[0].Floor
 		if targetFloor > e.CurFloor {
 			for floor := e.CurFloor + 1; floor < targetFloor; floor++ {
-				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingUp, Floor: floor, Duration: 2})
+				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingUp, Floor: floor, Duration: movingInstructionDuration})
 			}
 		} else if targetFloor < e.CurFloor {
 			for floor := e.CurFloor - 1; floor > targetFloor; floor-- {
-				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingDown, Floor: floor, Duration: 2})
+				e.Queue = append(e.Queue, models.ElevatorInstruction{NewState: models.MovingDown, Floor: floor, Duration: movingInstructionDuration})
 			}
 		}
 		e.Queue = append(e.Queue, instructions...)
@@ -69,11 +71,11 @@ func (e *Elevator) AddInstruction(instructions []models.ElevatorInstruction) {
 	//remove magic number from instructions
 	if ascending {
 		for i := lastFloor + 1; i < instructions[0].Floor; i++ {
-			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{NewState: models.MovingUp, Floor: i, Duration: 2})
+			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{NewState: models.MovingUp, Floor: i, Duration: movingInstructionDuration})
 		}
 	} else {
 		for i := lastFloor - 1; i > instructions[0].Floor; i-- {
-			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{NewState: models.MovingDown, Floor: i, Duration: 2})
+			intermediateFloors = append(intermediateFloors, models.ElevatorInstruction{NewState: models.MovingDown, Floor: i, Duration: movingInstructionDuration})
 		}
 	}
 	e.Queue = append(e.Queue, intermediateFloors...)

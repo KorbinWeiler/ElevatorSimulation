@@ -1245,6 +1245,56 @@ func TestPickupDestinationsDoNotJumpFloors(t *testing.T) {
 	}
 }
 
+func TestPickupDropoffInsertionKeepsQueuedPickupsAheadOfNewDropoffs(t *testing.T) {
+	car := &elevator.Elevator{
+		CurFloor: 3,
+		State:    models.DoorsOpening,
+		Queue: []models.ElevatorInstruction{
+			{NewState: models.DoorsClosing, Floor: 3, Duration: 2, TripID: 10, Phase: "pickup"},
+			{NewState: models.Idle, Floor: 3, Duration: 2, TripID: 10, Phase: "pickup"},
+			{NewState: models.DoorsOpening, Floor: 5, Duration: 2, TripID: 20, Phase: "pickup"},
+			{NewState: models.DoorsClosing, Floor: 5, Duration: 2, TripID: 20, Phase: "pickup"},
+			{NewState: models.Idle, Floor: 5, Duration: 2, TripID: 20, Phase: "pickup"},
+			{NewState: models.DoorsOpening, Floor: 8, Duration: 4, TripID: 30, Phase: "dropoff"},
+			{NewState: models.DoorsClosing, Floor: 8, Duration: 2, TripID: 30, Phase: "dropoff"},
+			{NewState: models.Idle, Floor: 8, Duration: 2, TripID: 30, Phase: "dropoff"},
+		},
+	}
+	s := &Simulation{
+		Cars:       []*elevator.Elevator{car},
+		NumFloors:  8,
+		nextTripID: 10,
+		waitingCalls: []waitingCall{
+			{CarID: 1, PickupFloor: 3, Destination: 7, Direction: "up", AssignedTick: 15, PickupTripID: 10},
+		},
+	}
+
+	s.processWaitingCallsAtPickup(car, 10, 30)
+
+	pickupIndex := -1
+	newDropoffIndex := -1
+	for index, instruction := range car.Queue {
+		if instruction.NewState != models.DoorsOpening {
+			continue
+		}
+		if instruction.Floor == 5 && instruction.Phase == "pickup" {
+			pickupIndex = index
+		}
+		if instruction.Floor == 7 && instruction.Phase == "dropoff" {
+			newDropoffIndex = index
+		}
+	}
+	if pickupIndex == -1 {
+		t.Fatal("expected queued pickup stop at floor 5 to remain in queue")
+	}
+	if newDropoffIndex == -1 {
+		t.Fatal("expected new dropoff stop at floor 7 to be added to queue")
+	}
+	if pickupIndex > newDropoffIndex {
+		t.Fatalf("pickup at floor 5 should stay ahead of new dropoff at floor 7, queue=%+v", car.Queue)
+	}
+}
+
 func TestNormalizeElevatorQueueFixesWrongDirectionMovementState(t *testing.T) {
 	queue := []models.ElevatorInstruction{
 		{NewState: models.MovingUp, Floor: 4, Duration: 2, TripID: 1, Phase: "dropoff"},
@@ -1582,11 +1632,19 @@ func TestPowerFailureMovesOneCarAtATime(t *testing.T) {
 		t.Fatal("expected power failure mode activation")
 	}
 	startSecond := second.CurFloor
-	for i := 0; i < 8; i++ {
+	landingFloor := 1
+	for i := 0; i < 20; i++ {
+		if first.CurFloor == landingFloor &&
+			(first.State == models.DoorsOpening || first.State == models.Idle) {
+			break
+		}
 		s.AdvanceTick()
+		if first.CurFloor != landingFloor && second.CurFloor != startSecond {
+			t.Fatalf("second car moved before first completed recall: got %d, want %d", second.CurFloor, startSecond)
+		}
 	}
-	if second.CurFloor != startSecond {
-		t.Fatalf("second car moved before first completed recall: got %d, want %d", second.CurFloor, startSecond)
+	if first.CurFloor != landingFloor {
+		t.Fatalf("first car should complete recall first, got floor=%d state=%v", first.CurFloor, first.State)
 	}
 }
 

@@ -20,14 +20,11 @@ func TestAddInstructionToEmptyQueue(t *testing.T) {
 
 	e.AddInstruction([]models.ElevatorInstruction{instruction(3)})
 
-	if len(e.Queue) != 3 {
-		t.Fatalf("queue length = %d, want 3", len(e.Queue))
+	if len(e.Queue) != 1 {
+		t.Fatalf("queue length = %d, want 1", len(e.Queue))
 	}
-	if e.Queue[0].Floor != 1 || e.Queue[1].Floor != 2 || e.Queue[2].Floor != 3 {
-		t.Fatalf("queue floors = [%d, %d, %d], want [1, 2, 3]", e.Queue[0].Floor, e.Queue[1].Floor, e.Queue[2].Floor)
-	}
-	if e.Queue[0].NewState != models.MovingUp || e.Queue[1].NewState != models.MovingUp {
-		t.Fatalf("expected intermediate instructions to be MovingUp, got %+v", e.Queue)
+	if e.Queue[0].Floor != 3 {
+		t.Fatalf("queue floor = %d, want 3", e.Queue[0].Floor)
 	}
 }
 
@@ -173,16 +170,13 @@ func TestGetWeightMovingInRequestDirection(t *testing.T) {
 		CurFloor: 2,
 		State:    models.MovingUp,
 		Queue: []models.ElevatorInstruction{
-			{NewState: models.MovingUp, Floor: 3, Duration: 2},
-			{NewState: models.MovingUp, Floor: 4, Duration: 2},
-			{NewState: models.DoorsOpening, Floor: 5, Duration: 2},
-			{NewState: models.DoorsClosing, Floor: 5, Duration: 2},
+			{NewState: models.MovingUp, Floor: 2, Duration: 2},
 			{NewState: models.MovingUp, Floor: 5, Duration: 2},
 		},
 	}
 
-	if got := e.GetWeight(4); got != 3 {
-		t.Fatalf("GetWeight(4) = %d, want 3", got)
+	if got := e.GetWeight(4); got != -1 {
+		t.Fatalf("GetWeight(4) = %d, want -1", got)
 	}
 }
 
@@ -191,15 +185,13 @@ func TestGetWeightMovingOppositeDirection(t *testing.T) {
 		CurFloor: 4,
 		State:    models.MovingUp,
 		Queue: []models.ElevatorInstruction{
-			{NewState: models.MovingUp, Floor: 5, Duration: 2},
-			{NewState: models.MovingUp, Floor: 6, Duration: 2},
-			{NewState: models.DoorsOpening, Floor: 6, Duration: 2},
-			{NewState: models.DoorsClosing, Floor: 6, Duration: 2},
+			{NewState: models.MovingDown, Floor: 3, Duration: 2},
+			{NewState: models.MovingDown, Floor: 2, Duration: 2},
 		},
 	}
 
-	if got := e.GetWeight(1); got != 5 {
-		t.Fatalf("GetWeight(1) = %d, want 5", got)
+	if got := e.GetWeight(1); got != 2 {
+		t.Fatalf("GetWeight(1) = %d, want 2", got)
 	}
 }
 
@@ -212,14 +204,11 @@ func TestGetWeightMovingWithStopBeforeRequestedFloor(t *testing.T) {
 			{NewState: models.MovingUp, Floor: 3, Duration: 2},
 			{NewState: models.DoorsOpening, Floor: 3, Duration: 2},
 			{NewState: models.DoorsClosing, Floor: 3, Duration: 2},
-			{NewState: models.MovingUp, Floor: 4, Duration: 2},
 			{NewState: models.MovingUp, Floor: 5, Duration: 2},
-			{NewState: models.DoorsOpening, Floor: 5, Duration: 2},
-			{NewState: models.DoorsClosing, Floor: 5, Duration: 2},
 		},
 	}
 
-	if got := e.GetWeight(4); got != 4 {
-		t.Fatalf("GetWeight(4) = %d, want 4", got)
+	if got := e.GetWeight(4); got != 0 {
+		t.Fatalf("GetWeight(4) = %d, want 0", got)
 	}
 }

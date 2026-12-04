@@ -112,6 +112,7 @@ type Simulation struct {
 const (
 	defaultCarRatedLoad          = 12
 	defaultOverloadAge           = 4
+	movingInstructionDuration    = 1
 	idleCarWeightBias            = 1
 	emergencyModeNone            = "none"
 	emergencyModeFire            = "fire_recall"
@@ -2238,7 +2239,7 @@ func (s *Simulation) processWaitingCallsAtPickup(car *elevator.Elevator, pickupT
 	pickupFloor := car.CurFloor
 	retained := make([]waitingCall, 0, len(s.waitingCalls))
 	lastDropFloor := pickupFloor
-	insertIndex := s.pickupInsertionIndex(car, pickupFloor, pickupTripID)
+	pickupInsertIndex := s.pickupInsertionIndex(car, pickupFloor, pickupTripID)
 	dropoffSegment := make([]models.ElevatorInstruction, 0)
 	var matchingCalls int
 
@@ -2272,6 +2273,7 @@ func (s *Simulation) processWaitingCallsAtPickup(car *elevator.Elevator, pickupT
 	}
 	s.waitingCalls = retained
 	if matchingCalls > 0 {
+		insertIndex := s.dropoffInsertionIndex(car, pickupInsertIndex)
 		updatedQueue := make([]models.ElevatorInstruction, 0, len(car.Queue)+len(dropoffSegment))
 		updatedQueue = append(updatedQueue, car.Queue[:insertIndex]...)
 		updatedQueue = append(updatedQueue, dropoffSegment...)
@@ -2297,7 +2299,7 @@ func normalizeElevatorQueue(queue []models.ElevatorInstruction, startFloor int) 
 				normalized = append(normalized, models.ElevatorInstruction{
 					NewState: state,
 					Floor:    floor,
-					Duration: 2,
+					Duration: movingInstructionDuration,
 					TripID:   stop.TripID,
 					Phase:    stop.Phase,
 				})
@@ -2342,6 +2344,24 @@ func (s *Simulation) pickupInsertionIndex(car *elevator.Elevator, pickupFloor in
 	return len(car.Queue)
 }
 
+func (s *Simulation) dropoffInsertionIndex(car *elevator.Elevator, startIndex int) int {
+	if car == nil {
+		return 0
+	}
+	if startIndex < 0 {
+		startIndex = 0
+	}
+	if startIndex >= len(car.Queue) {
+		return len(car.Queue)
+	}
+	for i := startIndex; i < len(car.Queue); i++ {
+		if car.Queue[i].Phase == "dropoff" {
+			return i
+		}
+	}
+	return len(car.Queue)
+}
+
 func (s *Simulation) appendFloorRouteForList(route *[]models.ElevatorInstruction, fromFloor int, toFloor int, tripID int, phase string) {
 	if toFloor == fromFloor {
 		return
@@ -2356,7 +2376,7 @@ func (s *Simulation) appendFloorRouteForList(route *[]models.ElevatorInstruction
 		*route = append(*route, models.ElevatorInstruction{
 			NewState: state,
 			Floor:    floor,
-			Duration: 2,
+			Duration: movingInstructionDuration,
 			TripID:   tripID,
 			Phase:    phase,
 		})
@@ -2380,7 +2400,7 @@ func (s *Simulation) appendFloorRoute(car *elevator.Elevator, fromFloor int, toF
 		car.Queue = append(car.Queue, models.ElevatorInstruction{
 			NewState: state,
 			Floor:    floor,
-			Duration: 2,
+			Duration: movingInstructionDuration,
 		})
 		if floor == toFloor {
 			break
