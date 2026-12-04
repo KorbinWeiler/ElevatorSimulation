@@ -666,6 +666,7 @@ func (s *Simulation) AdvanceTick() []ArrivalEvent {
 			tripID := car.LastInstruction.TripID
 			phase := car.LastInstruction.Phase
 
+			// Complete trips only when the matching dropoff trip ID reaches doors-open at destination.
 			for i := range s.pendingTrips {
 				trip := &s.pendingTrips[i]
 				if phase == "dropoff" && trip.TripID == tripID && trip.CarID == carID && trip.Boarded {
@@ -1487,6 +1488,7 @@ func (s *Simulation) waitLoadIsAtLimit() bool {
 	const maxWaitTicks = 60
 	const maxActiveWork = 12
 
+	// Protect the simulation from building a backlog that inflates wait metrics beyond a recoverable range.
 	activeWork := len(s.waitingCalls) + len(s.pendingTrips)
 	if activeWork >= maxActiveWork {
 		return true
@@ -1519,6 +1521,7 @@ func (s *Simulation) GenerateAutoCalls() []int {
 	excluded := make(map[int]bool)
 	for len(calls) < s.trafficBaseCallCount() {
 		pickupExclusions := excluded
+		// During directional rush periods, repeated lobby/top calls are expected, so allow reusing floors.
 		if s.effectiveTrafficMode() == "up_peak" || s.effectiveTrafficMode() == "down_peak" {
 			pickupExclusions = nil
 		}
@@ -2248,6 +2251,7 @@ func (s *Simulation) processWaitingCallsAtPickup(car *elevator.Elevator, pickupT
 			call.PickedUp = true
 			s.nextTripID++
 			dropTripID := s.nextTripID
+			// Each boarded rider gets a separate dropoff trip so wait/travel samples stay correctly paired.
 			s.appendFloorRouteForList(&dropoffSegment, lastDropFloor, call.Destination, dropTripID, "dropoff")
 			dropoffSegment = append(dropoffSegment,
 				models.ElevatorInstruction{NewState: models.DoorsOpening, Floor: call.Destination, Duration: 4, TripID: dropTripID, Phase: "dropoff"},
@@ -2281,6 +2285,7 @@ func normalizeElevatorQueue(queue []models.ElevatorInstruction, startFloor int) 
 	lastFloor := startFloor
 
 	appendRouteToStop := func(stop models.ElevatorInstruction) {
+		// Rebuild movement steps from stop instructions so queue insertions cannot create floor "jumps".
 		if stop.Floor != lastFloor {
 			state := models.MovingUp
 			step := 1
@@ -2472,6 +2477,7 @@ func (s *Simulation) metricSummary(carID int) MetricSummary {
 	count := 0
 	waitSamples := make([]int, 0)
 	travelSamples := make([]int, 0)
+	// Rolling stats use the latest 10 simulated minutes (120 ticks at 5s/tick).
 	windowStart := s.Tick - 120
 	for _, trip := range s.completedTrips {
 		if carID != 0 && trip.CarID != carID {
@@ -2493,6 +2499,7 @@ func (s *Simulation) metricSummary(carID int) MetricSummary {
 	}
 
 	summary := MetricSummary{
+		// CompletedTrips remains all-time monotonic; averages/percentiles are rolling-window values.
 		CompletedTrips:               s.allTimeCompletedTrips(carID),
 		ThroughputTripsPerMinute:     s.rollingThroughput(carID, s.Tick),
 		PeakThroughputTripsPerMinute: s.peakByCar[carID],
